@@ -74,7 +74,7 @@ export default function Building() {
   };
 
   const arrived = phase === 'job' || phase === 'answered';
-  const status = { ask: '', sending: 'Sending', job: `${story.team} has the task: ${story.task}. Reply to room ${room}: ${story.reply}`, answered: story.end }[phase];
+  const status = { ask: '', sending: 'Sending', job: `${story.team} ${story.to.length > 1 ? 'have' : 'has'} the task: ${story.task}. Reply to room ${room}: ${story.reply}`, answered: story.end }[phase];
 
   return (
     <div className="bld-stage">

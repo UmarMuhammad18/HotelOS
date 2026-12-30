@@ -23,6 +23,7 @@ export default function Tasks() {
   const patch = useTaskPatch();
   const [adding, setAdding] = useState(false);
   const [over, setOver] = useState<Column | null>(null);
+  const [allDone, setAllDone] = useState(false);
   const mine = get('assignee') === 'me';
   // Team members start on their own department; "all" in the address means they chose to see everyone's.
   const dept = get('department') || (me.role === 'staff' && me.department && !mine ? me.department : 'all');
@@ -61,13 +62,13 @@ export default function Tasks() {
             <h2>{c === 'done' && !q ? 'Done today' : statusLabel[c]} <span className="num">{lists[c].length}</span></h2>
             {c === 'done' && finished.error ? <ErrorState error={finished.error} retry={() => finished.refetch()} /> : c === 'done' && finished.isPending ? <Skeleton height={72} count={2} />
               : lists[c].length === 0 ? <p className="board__none">{q || mine || dept !== 'all' ? 'Nothing here matches your filters.' : nothing[c]}</p>
-                : <ul>{lists[c].map((t) => <li key={t.id} className="card" draggable data-alarm={t.priority === 'emergency' && c !== 'done' ? '' : undefined}
+                : <><ul>{(c === 'done' && !allDone && lists.done.length > 12 ? lists.done.slice(0, 10) : lists[c]).map((t) => <li key={t.id} className="card" draggable data-alarm={t.priority === 'emergency' && c !== 'done' ? '' : undefined}
                   onDragStart={(e) => { e.dataTransfer.setData('text/plain', t.id); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => setOver(null)}>
                   <button type="button" className="card__open" onClick={() => openTask(t.id)}><b>{t.title}</b></button>
                   <p className="row__meta"><span><b>{place(t)}</b></span>{dept === 'all' && <span>{departmentLabel[t.department]}</span>}{t.guestName && <span>{t.guestName}</span>}</p>
                   <div className="card__foot">{t.assignee && <span className="face" title={t.assignee.name}><span className="sr-only">{t.assignee.name}</span><span aria-hidden>{initials(t.assignee.name)}</span></span>}{c !== 'done' && <PriorityTag priority={t.priority} />}<Due task={t} />
                     <Button size="sm" variant={c === 'done' ? 'quiet' : 'secondary'} aria-label={`${nextMove[c].label}: ${t.title}`} onClick={() => move(t, nextMove[c].to)}>{nextMove[c].label}</Button></div>
-                </li>)}</ul>}
+                </li>)}</ul>{c === 'done' && !allDone && lists.done.length > 12 && <div className="more-row"><Button size="sm" onClick={() => setAllDone(true)}>Show all {lists.done.length}</Button></div>}</>}
           </section>))}</div>
       )}
       <NewTask open={adding} onClose={() => setAdding(false)} />

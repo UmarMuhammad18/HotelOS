@@ -79,7 +79,7 @@
 .msg__task { display: inline-flex; align-items: center; gap: var(--s2); max-width: 90%; min-height: 36px; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); font-size: var(--fs-13); font-weight: 600; text-align: left; } .msg__task:hover { background: var(--surface-2); } .msg__task svg { flex: none; } .msg__task:not([data-from='guest']) { align-self: flex-end; }
 .inbox__compose { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: var(--s2); padding: var(--s3) var(--s4); border-top: 1px solid var(--line); } .inbox__compose textarea.input { min-height: 44px; max-height: 160px; resize: none; field-sizing: content; } .inbox__compose .field__error { grid-column: 1 / -1; }
 @media (max-width: 760px) { .inbox { grid-template-columns: minmax(0, 1fr); margin-inline: calc(var(--s4) * -1); border-inline: 0; border-radius: 0; } .inbox__list { border: 0; } .inbox__thread { display: none; }
-  .main:has(.inboxpage:not([data-open])) { height: auto; } .inboxpage[data-open] :is(.page-head, .inbox__list) { display: none; } .inboxpage[data-open] .inbox__thread { display: flex; } .inboxpage[data-open] .inbox { border: 0; margin-top: calc(var(--s4) * -1); }
+  .main:has(.inboxpage:not([data-open])) { height: auto; } .inboxpage[data-open] .inbox__list { display: none; } .inboxpage[data-open] .page-head { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .inboxpage[data-open] .inbox__thread { display: flex; } .inboxpage[data-open] .inbox { border: 0; margin-top: calc(var(--s4) * -1); }
   .main:has(.inboxpage[data-open]) { min-height: 0; padding-bottom: calc(61px + env(safe-area-inset-bottom)); }
   .inbox__back { display: grid; place-items: center; width: 44px; height: 44px; margin: -6px 0 -6px -12px; color: inherit; } }
 
@@ -99,3 +99,17 @@
 
 .nowrap { white-space: nowrap; }
 @media (max-width: 640px) { .keyboard__legend--bar { flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(var(--s4) * -1); padding-inline: var(--s2); } .keyboard__legend--bar button { flex: none; } }
+
+/* Bills */
+.facts__wide { grid-column: span 2; } .more-row { padding-top: var(--s3); text-align: center; }
+.keyboard__head > .btn--quiet { margin-right: calc(var(--s3) * -1); }
+.folio { font-size: var(--fs-14); } .folio ul { list-style: none; margin: 0; padding: 0; } .folio li, .folio dl > div { display: flex; justify-content: space-between; gap: var(--s4); padding: 7px 0; } .folio li + li { border-top: 1px solid var(--line); } .folio li > span:first-child { min-width: 0; overflow-wrap: anywhere; } .folio small { display: block; color: var(--text-2); font-size: var(--fs-13); }
+.folio dl { border-top: 1px solid var(--line-strong); padding-top: var(--s2); } .folio dd { font-weight: 600; } .folio__due { font-size: var(--fs-16); font-weight: 700; } .folio .folio__due dd { font-weight: 700; }
+.payform { padding: var(--s4); border: 1px solid var(--line-strong); border-radius: var(--r); }
+@media (min-width: 481px) { .dialog--sheet .segmented { display: flex; } .dialog--sheet .segmented button { flex: 1 1 auto; } }
+@media (max-width: 560px) { .guestlist > li { grid-template-columns: 48px minmax(0, 1fr) auto; } .guestlist > li .guestlist__act { grid-row: 1; align-self: start; } .guestlist > li :is(.guestlist__dates, .guestlist__tags) { grid-column: 2 / -1; } .guestlist__name b { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; } .guestlist__name .tag { margin-left: 0; } }
+.payform .pair { align-items: start; }
+@media print { .panel__head, .handover__sheet h2 { break-after: avoid; } .rows > li { break-inside: avoid; } }
+.more-types summary { gap: var(--s2); list-style: none; } .more-types summary::-webkit-details-marker { display: none; }
+.more-types summary::before { content: ''; flex: none; width: 7px; height: 7px; margin: 0 2px 2px; border: solid currentColor; border-width: 0 2px 2px 0; rotate: -45deg; transition: rotate .15s; } .more-types[open] summary::before { rotate: 45deg; }
+@media (max-width: 480px) { .dialog .payform .segmented { grid-template-columns: repeat(3, auto); } }

@@ -3,10 +3,10 @@ import { useLocation, useSearchParams } from 'react-router';
 import { Star } from 'lucide-react';
 import { Button, Dialog, Field, Skeleton, toast } from '../ui';
 import { api, ApiError } from '../lib/api';
-import { useApi, useSend } from '../lib/hooks';
+import { useApi, useConfig, useSend } from '../lib/hooks';
 import { day, money } from '../lib/format';
 import type { Folio, GuestHome, Review, Stay } from '../lib/types';
-import { folioByDay, safePayUrl, telHref } from './logic';
+import { folioByDay, localDate, safePayUrl, telHref } from './logic';
 import { LoadError, Title, useStay } from './shared';
 
 export default function Bill() {
@@ -33,6 +33,9 @@ function Loaded({ h, f, refetch }: { h: GuestHome; f: Folio; refetch: () => void
   }, onError: toast.error });
   const out = useSend(() => api<{ stay: Stay; folio: Folio }>('/guest/checkout', { method: 'POST' }), ['guest']);
   const checkOut = () => out.mutate(undefined, { onSuccess: () => { setLeaving(false); setJustLeft(true); toast("You're checked out. Safe travels."); }, onError: (e) => { if (e instanceof ApiError && e.status === 409 && e.code === 'balance_due') setDue(true); else toast.error(e); } });
+  const online = useConfig().data?.paymentsEnabled !== false; const early = localDate(h.property.timezone) < h.stay.checkOut;
+  // A payment taken at the desk shows here without a refresh.
+  useEffect(() => { if (owed <= 0) return; const t = setInterval(refetch, 15_000); return () => clearInterval(t); }, [owed, refetch]);
   const departed = h.stay.status === 'departed'; const inHouse = h.stay.status === 'in_house';
   return <>
     <Title sub={h.stay.roomNumber ? `Room ${h.stay.roomNumber}, ${day(h.stay.checkIn)} to ${day(h.stay.checkOut)}` : undefined}>Your bill</Title>
@@ -42,7 +45,8 @@ function Loaded({ h, f, refetch }: { h: GuestHome; f: Folio; refetch: () => void
       {desk && <p className="g-note">Please pay at the front desk. Online payment isn't available at the moment{h.property.phone && <>. You can call them on <a href={telHref(h.property.phone)}>{h.property.phone}</a></>}.</p>}
     </div>
     <section className="g-card g-total" aria-label="Balance"><p>{owed > 0 ? 'Left to pay' : owed < 0 ? 'In credit' : 'Nothing left to pay'}</p><p className="g-total__sum">{cash(Math.abs(owed))}</p>
-      {owed > 0 && !waiting && <Button size="lg" block variant="primary" busy={pay.isPending} onClick={startPay}>Pay {cash(owed)}</Button>}
+      {owed > 0 && !waiting && !online && <p className="g-muted">Pay at the front desk before you leave.</p>}
+      {owed > 0 && !waiting && online && <Button size="lg" block variant="primary" busy={pay.isPending} onClick={startPay}>Pay {cash(owed)}</Button>}
       {inHouse && <Button size="lg" block onClick={() => { setDue(false); setLeaving(true); }}>Check out</Button>}
       {departed && <p className="g-muted">You've checked out. Thank you for staying.</p>}</section>
     {(departed || justLeft) && <section ref={review} id="review" className="g-card g-anchor"><ReviewForm stayId={h.stay.id} hotel={h.property.name} /></section>}
@@ -51,9 +55,10 @@ function Loaded({ h, f, refetch }: { h: GuestHome; f: Folio; refetch: () => void
       {payments.length > 0 && <section><h3><span>Payments</span></h3><ul>{payments.map((l) => <li key={l.id}><span>{l.description}, {day(l.date.slice(0, 10))}</span><span className="num">−{cash(Math.abs(l.amountMinor))}</span></li>)}</ul></section>}
       <dl><div><dt>Total</dt><dd className="num">{cash(f.totalMinor)}</dd></div><div><dt>Paid</dt><dd className="num">{cash(f.paidMinor)}</dd></div></dl></div>}
       {f.lines.length > 0 && !departed && <p className="g-muted g-small">Something look wrong? Message us or speak to the front desk before you leave.</p>}</section>
-    <Dialog open={leaving} onClose={() => setLeaving(false)} title={due ? 'There is still something to pay' : 'Check out now?'}>
-      {due ? <><p>{owed > 0 ? <><strong>{cash(owed)}</strong> is left on your bill. Pay it and you can check out from here.</> : 'Your bill has a balance. Pay it and you can check out from here.'}</p><div className="g-stack" style={{ gap: 8 }}><Button size="lg" block variant="primary" busy={pay.isPending} onClick={startPay}>Pay now</Button><Button size="lg" block variant="quiet" onClick={() => setLeaving(false)}>Close</Button></div></>
-        : <><p>Do this when you've left the room and have everything with you. Your room will be given to housekeeping, and requests will close. Leave your key at the front desk.</p><div className="g-stack" style={{ gap: 8 }}><Button size="lg" block variant="primary" busy={out.isPending} onClick={checkOut}>Check out</Button><Button size="lg" block variant="quiet" onClick={() => setLeaving(false)}>Not yet</Button></div></>}
+    <Dialog open={leaving} onClose={() => setLeaving(false)} title={due && owed <= 0 ? 'Check out now?' : due ? 'There is still something to pay' : 'Check out now?'}>
+      {due && owed <= 0 ? <><p>Your bill is settled. You can check out now.</p><div className="g-stack" style={{ gap: 8 }}><Button size="lg" block variant="primary" busy={out.isPending} onClick={checkOut}>Check out</Button><Button size="lg" block variant="quiet" onClick={() => setLeaving(false)}>Not yet</Button></div></>
+        : due ? <><p><strong>{cash(owed)}</strong> is left on your bill.{early && " You're leaving early, so the nights you won't use have been taken off."} {online ? 'Pay it and you can check out from here.' : 'Pay at the front desk, then check out here or ask them to do it for you.'}</p><div className="g-stack" style={{ gap: 8 }}>{online && <Button size="lg" block variant="primary" busy={pay.isPending} onClick={startPay}>Pay {cash(owed)}</Button>}<Button size="lg" block variant={online ? 'quiet' : 'primary'} onClick={() => setLeaving(false)}>Close</Button></div></>
+        : <>{early && <p>You're booked until {day(h.stay.checkOut)}, so this ends your stay early.</p>}<p>Do this when you've left the room and have everything with you. Your room will be given to housekeeping, and requests will close. Leave your key at the front desk.</p><div className="g-stack" style={{ gap: 8 }}><Button size="lg" block variant="primary" busy={out.isPending} onClick={checkOut}>Check out</Button><Button size="lg" block variant="quiet" onClick={() => setLeaving(false)}>Not yet</Button></div></>}
     </Dialog>
   </>;
 }

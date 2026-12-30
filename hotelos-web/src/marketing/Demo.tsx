@@ -2,7 +2,8 @@ import { useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { api, ApiError } from '../lib/api';
 import { brand } from '../lib/brand';
-import { Button, ButtonLink, Field } from '../ui';
+import { Button, Field } from '../ui';
+import { DemoLink, useHasDemo } from './DemoLink';
 import { useMeta } from './useMeta';
 
 type Values = { name: string; email: string; company: string; rooms: string; message: string; website: string };
@@ -20,6 +21,7 @@ function check(v: Values): Errors {
 
 export default function Demo() {
   useMeta(`Book a walkthrough: ${brand.name}`, 'Tell us about your hotels and we will show you HotelOS working through the requests your teams handle.');
+  const demo = useHasDemo();
   const [v, setV] = useState(empty);
   const [errors, setErrors] = useState<Errors>({});
   const [state, setState] = useState<'idle' | 'busy' | 'sent'>('idle');
@@ -45,10 +47,10 @@ export default function Demo() {
   return <div className="mk-page"><div className="mk-wrap demo">
     <div className="demo-copy"><h1>Book a walkthrough</h1><p>We’ll show you HotelOS handling the requests your teams get every day, and answer questions about your PMS and your properties.</p>
       <h2>Bring along</h2><ul><li>Whoever runs operations day to day</li><li>The name of your PMS</li><li>One request that went wrong recently</li></ul>
-      <p>Prefer to look on your own first? <Link to="/sign-in">Open the live demo</Link>. You don’t need to fill this in.</p>
+      {demo && <p>Prefer to look on your own first? <Link to="/sign-in">Open the live demo</Link>. You don’t need to fill this in.</p>}
       {brand.contactEmail && <p>Or email <a href={`mailto:${brand.contactEmail}`}>{brand.contactEmail}</a>.</p>}</div>
     {state === 'sent'
-      ? <div className="demo-form demo-sent" role="status" tabIndex={-1} ref={(n) => n?.focus()}><h2>Thanks, {v.name.trim().split(/\s+/)[0]}. We have your request.</h2><p>We’ll reply to {v.email.trim()} to arrange a time. While you wait, the live demo is open.</p><ButtonLink to="/sign-in" variant="primary" size="lg">Try the live demo</ButtonLink></div>
+      ? <div className="demo-form demo-sent" role="status" tabIndex={-1} ref={(n) => n?.focus()}><h2>Thanks, {v.name.trim().split(/\s+/)[0]}. We have your request.</h2><p>We’ll reply to {v.email.trim()} to arrange a time.{demo && ' While you wait, the live demo is open.'}</p><DemoLink variant="primary" size="lg" /></div>
       : <form ref={form} className="demo-form" onSubmit={submit} noValidate>
         <Field label="Your name" error={errors.name}><input {...bind('name')} autoComplete="name" maxLength={120} required /></Field>
         <Field label="Work email" error={errors.email}><input {...bind('email')} type="email" autoComplete="email" maxLength={200} required /></Field>

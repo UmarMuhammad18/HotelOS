@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api, getSession, setSession } from '../lib/api';
-import { signOut } from '../lib/hooks';
+import { queryClient, signOut } from '../lib/hooks';
 import { Button, Field, toast } from '../ui';
 
 export function passwordProblem(current: string, next: string, again: string): string | null {
@@ -45,7 +45,7 @@ export function ForcedPassword({ name }: { name: string }) {
       <div className="gate__card stack">
         <h1>Choose your own password</h1>
         <p className="muted">Welcome, {name}. You signed in with a temporary password. Replace it to open HotelOS.</p>
-        <PasswordForm forced onDone={() => {}} />
+        <PasswordForm forced onDone={() => { void queryClient.resetQueries(); }} />
         <Button variant="quiet" block onClick={signOut}>Sign out</Button>
       </div>
     </main>

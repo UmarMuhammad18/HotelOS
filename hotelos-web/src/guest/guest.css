@@ -41,3 +41,5 @@
 /* Toasts clear the tab bar while the guest app is on screen. */
 body:has(.g) .toasts { bottom: calc(84px + env(safe-area-inset-bottom)); }
 @media print { .g-top, .g-tabs, .g-sos, .g .btn { display: none; } .g { padding: 0; } }
+
+.g-lost > p { max-width: 640px; margin: var(--s3) auto 0; }

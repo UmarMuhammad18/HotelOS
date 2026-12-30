@@ -8,6 +8,7 @@ import type { GuestDetail, Stay } from '../lib/types';
 import { Button, ButtonLink, Dialog, Empty, ErrorState, Field, PageHead, Panel, Skeleton, Tag, toast } from '../ui';
 import { TaskRow, typeLabel } from './bits';
 import { CheckIn, CheckOut } from './CheckIn';
+import { FolioPanel, useDesk } from './Folio';
 import { tierLabel } from './Guests';
 import { byUrgency, plural, today } from './logic';
 import { NewTask } from './NewTask';
@@ -29,6 +30,7 @@ export default function GuestPage() {
 
 function Profile({ g }: { g: GuestDetail }) {
   const admin = useSession()?.user.role === 'admin';
+  const desk = useDesk();
   const property = useProperty();
   const { openRoom } = useSheets();
   const [panel, setPanel] = useState<'in' | 'out' | 'task' | 'erase' | null>(null);
@@ -52,14 +54,15 @@ function Profile({ g }: { g: GuestDetail }) {
           <Panel title="At a glance">
             <dl className="facts">
               <div><dt>Loyalty</dt><dd>{tierLabel[g.loyaltyTier]}</dd></div><div><dt>Stays with us</dt><dd>{g.stayCount}</dd></div><div><dt>Language</dt><dd>{languageName(g.language)}</dd></div>
-              {s && (live || s.status === 'booked') && <div><dt>Balance</dt><dd>{money(s.balanceMinor, property?.currency)}</dd></div>}
-              <div><dt>Email</dt><dd>{g.email ? <a href={`mailto:${g.email}`}>{g.email}</a> : 'Not given'}</dd></div><div><dt>Phone</dt><dd>{g.phone ? <a href={`tel:${g.phone}`}>{g.phone}</a> : 'Not given'}</dd></div>
+              {s && desk && (live || s.status === 'booked') && <div><dt>Balance</dt><dd>{money(s.balanceMinor, property?.currency)}</dd></div>}
+              <div className="facts__wide"><dt>Email</dt><dd>{g.email ? <a href={`mailto:${g.email}`}>{g.email}</a> : 'Not given'}</dd></div><div><dt>Phone</dt><dd>{g.phone ? <a href={`tel:${g.phone}`}>{g.phone}</a> : 'Not given'}</dd></div>
             </dl>
             <label className="check"><input type="checkbox" checked={g.vip} disabled={save.isPending} onChange={(e) => save.mutate({ vip: e.target.checked }, { onError: toast.error })} /><span><b>VIP</b><small>Marked wherever this guest appears</small></span></label>
           </Panel>
           <Preferences value={g.preferences} busy={save.isPending} onSave={(preferences) => save.mutateAsync({ preferences })} />
           <TextPanel title="Accessibility needs" value={g.accessibility ?? ''} none="None recorded. Ask before arrival if you are unsure." hint="Only record what the guest has told you and agreed to share." busy={save.isPending} onSave={(t) => save.mutateAsync({ accessibility: t || null })} />
           <TextPanel title="Notes for the team" value={g.notes} none="No notes yet." hint="Guests can ask to see what you write here." busy={save.isPending} onSave={(t) => save.mutateAsync({ notes: t })} />
+          {desk && s && s.status !== 'cancelled' && <FolioPanel key={s.id} stay={s} />}
         </div>
         <div className="stack stack--wide">
           <Panel title="Tasks">{tasks.length === 0 ? <p className="muted">Nothing has been asked for.</p> : <ul className="rows">{tasks.slice(0, 12).map((t) => <TaskRow key={t.id} task={t} />)}</ul>}</Panel>

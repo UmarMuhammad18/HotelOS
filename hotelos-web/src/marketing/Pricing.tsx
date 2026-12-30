@@ -1,12 +1,13 @@
 import { brand } from '../lib/brand';
 import { ButtonLink } from '../ui';
+import { DemoLink } from './DemoLink';
 import { useMeta } from './useMeta';
 
 export default function Pricing() {
   useMeta(`Pricing: ${brand.name}`, 'How a HotelOS pilot is structured, what affects the price and what you will know before you commit.');
   return <article className="mk-page">
     <header className="mk-wrap mk-page__head"><h1>Priced for your hotels, after a conversation</h1><p>We don’t publish a price list yet. A 20-room inn and a 300-room conference hotel need different things, and we’d rather quote you properly than show a number that changes later.</p>
-      <div className="mk-actions"><ButtonLink to="/demo" variant="primary" size="lg">Book a walkthrough</ButtonLink><ButtonLink to="/sign-in" size="lg">Try the live demo</ButtonLink></div></header>
+      <div className="mk-actions"><ButtonLink to="/demo" variant="primary" size="lg">Book a walkthrough</ButtonLink><DemoLink size="lg" /></div></header>
     <div className="mk-wrap mk-page__body">
       <section><h2>How we suggest running a pilot</h2>
         <ol className="steps">

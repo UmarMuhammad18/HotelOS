@@ -1,5 +1,6 @@
 /* Captures the screenshots used on the marketing site from a running demo, and writes public/shots/*.webp.
-   Usage: node scripts/shots.mjs [baseUrl]      default http://localhost:5173
+   Usage: node scripts/shots.mjs [baseUrl] [time]      default http://localhost:5173, now
+   For a daytime picture at any hour, start the API with scripts/clock.cjs and give the same time here.
    Needs the API running with DEMO_MODE=true, plus Playwright and ImageMagick (`convert`) on this machine.
    If Playwright isn't installed here: NODE_PATH=/path/to/node_modules node scripts/shots.mjs */
 import { createRequire } from 'node:module';
@@ -11,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const base = (process.argv[2] ?? 'http://localhost:5173').replace(/\/$/, '');
+const at = process.argv[3] ? new Date(process.argv[3]) : null;
 const out = fileURLToPath(new URL('../public/shots/', import.meta.url));
 const phone = { viewport: { width: 390, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 const desk = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.5 };
@@ -32,7 +34,8 @@ try {
     const res = await fetch(`${base}/api/auth/demo`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ as: s.as }) });
     if (!res.ok) throw new Error(`Demo sign-in as ${s.as} failed (${res.status}). Is the API running with DEMO_MODE=true?`);
     const login = await res.json();
-    const page = await browser.newPage({ ...s.on, colorScheme: 'light', reducedMotion: 'reduce', locale: 'en-GB' });
+    const page = await browser.newPage({ ...s.on, colorScheme: 'light', reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'Europe/London' });
+    if (at) await page.clock.setFixedTime(at);
     await page.addInitScript((session) => {
       localStorage.setItem('hotelos.session', JSON.stringify(session));
       localStorage.setItem('hotelos.theme', 'light');

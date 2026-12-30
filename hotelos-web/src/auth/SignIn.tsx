@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router';
 import { watchTheme } from '../app/theme';
-import { api, setSession } from '../lib/api';
+import { api, ended, setSession } from '../lib/api';
 import { brand } from '../lib/brand';
 import { queryClient, useConfig, useSession } from '../lib/hooks';
 import { Button, Field, Segmented, toast, Mark } from '../ui';
@@ -26,6 +26,7 @@ export default function SignIn() {
   const from = (location.state as { from?: unknown } | null)?.from;
   useEffect(watchTheme, []);
   useEffect(() => { document.title = `Sign in | ${brand.name}`; }, []);
+  const [over] = useState(() => ended.reason);
   if (session) return <Navigate to={landing(session.user.role, from)} replace />;
 
   const enter = async (key: string, run: () => Promise<SignInResult>, fail: (m: string) => void) => {
@@ -40,6 +41,7 @@ export default function SignIn() {
       <main className="signin__main">
         <Link to="/" className="signin__brand"><Mark size={26} />{brand.name}</Link>
         <h1>{side === 'guest' ? 'Open your stay' : 'Sign in'}</h1>
+        {over && <p className="signin__over" role="status">{over}</p>}
         <Segmented label="Who is signing in" value={side} options={[{ value: 'team', label: 'Hotel team' }, { value: 'guest', label: 'Guest' }]} onChange={(v) => setParams(v === 'guest' ? { as: 'guest' } : {}, { replace: true, state: location.state })} />
         {side === 'team' ? <Team busy={busy === 'team'} enter={enter} /> : <Guest busy={busy === 'guest'} enter={enter} />}
         {demo && <section className="signin__demo" aria-labelledby="demo"><h2 id="demo">Look around the demo</h2><p>Aldermoor Hotels is a made-up group with made-up guests. Pick who you want to be.</p>

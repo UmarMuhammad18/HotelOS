@@ -18,7 +18,7 @@ export default function Settings() {
   const tab = tabs.find((t) => t.id === sp.get('section'))?.id ?? 'property';
   return (
     <div className="mg">
-      <PageHead title="Settings" sub={property ? `For ${property.name}. Switch property to change another.` : undefined} />
+      <PageHead title="Settings" sub={property ? `For ${property.name}. To change another hotel, switch to it first.` : undefined} />
       <nav className="mg-tabs" aria-label="Settings sections">{tabs.map((t) => <Link key={t.id} to={`?section=${t.id}`} aria-current={t.id === tab ? 'page' : undefined}>{t.label}</Link>)}</nav>
       {!property ? null : tab === 'property' ? <PropertyForm key={property.id} property={property} /> : tab === 'integrations' ? <><Keys property={property} /><Import key={property.id} property={property} /></> : <DemoControls />}
     </div>

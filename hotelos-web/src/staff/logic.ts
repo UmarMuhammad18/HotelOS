@@ -1,4 +1,4 @@
-import type { Housekeeping, Room, StaffMember, Stay, Task, TaskStatus } from '../lib/types';
+import type { Folio, Housekeeping, Room, StaffMember, Stay, Task, TaskStatus } from '../lib/types';
 import { roomState, type RoomState } from '../ui';
 
 /* Tasks */
@@ -96,3 +96,17 @@ export const today = (tz?: string, now = new Date()) => {
   return `${p.year}-${p.month}-${p.day}`;
 };
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/* Bills */
+/** Reads an amount typed by a person, "1,240.5" or "£120", into minor units. Null when it is not a positive amount. */
+export function minorAmount(text: string): number | null {
+  const t = text.trim().replace(/^[^\d.,-]+/, '').replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.');
+  if (!/^\d{1,7}(\.\d{0,2})?$/.test(t)) return null;
+  return Math.round(Number(t) * 100) || null;
+}
+/** True while the bill leaves out nights because an early check-out was started. */
+export function shortened(f: Folio, stay: Pick<Stay, 'status' | 'checkOut'>) {
+  const nights = f.lines.filter((l) => l.category === 'room').map((l) => l.date.slice(0, 10)).sort();
+  const last = nights.at(-1);
+  return stay.status === 'in_house' && !!last && Date.parse(stay.checkOut) - Date.parse(last) > 86_400_000;
+}

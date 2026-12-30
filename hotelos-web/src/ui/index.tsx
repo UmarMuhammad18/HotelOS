@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, cloneElement, type ButtonHTMLAttributes, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, cloneElement, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from 'react';
 import { Link } from 'react-router';
 import { X } from 'lucide-react';
 import type { Room } from '../lib/types';
@@ -9,7 +9,7 @@ type Size = 'sm' | 'md' | 'lg';
 const cls = (...p: (string | false | null | undefined)[]) => p.filter(Boolean).join(' ');
 
 export function Button({ variant = 'secondary', size = 'md', busy, icon, block, className, children, ...rest }:
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: Size; busy?: boolean; icon?: boolean; block?: boolean }) {
+  ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement>; variant?: Variant; size?: Size; busy?: boolean; icon?: boolean; block?: boolean }) {
   return (
     <button type="button" {...rest} disabled={rest.disabled || busy} aria-busy={busy || undefined}
       className={cls('btn', `btn--${variant}`, size !== 'md' && `btn--${size}`, icon && 'btn--icon', block && 'btn--block', className)}>
@@ -69,7 +69,7 @@ export function Dialog({ open, onClose, title, sheet, children }: { open: boolea
   );
 }
 export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
-  return <div className="empty"><h3>{title}</h3>{children && <p>{children}</p>}{action}</div>;
+  return <div className="empty"><h2>{title}</h2>{children && <p>{children}</p>}{action}</div>;
 }
 export function Skeleton({ height = 80, count = 1 }: { height?: number; count?: number }) {
   return <div role="status" aria-label="Loading" style={{ display: 'grid', gap: 8 }}>{Array.from({ length: count }, (_, i) => <div key={i} className="skeleton" style={{ height }} />)}</div>;
@@ -109,7 +109,7 @@ export function Rack({ rooms, onSelect, keySize }: { rooms: RackRoom[]; onSelect
           {rooms.filter((r) => r.floor === f).sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true })).map((r) => {
             const s = roomState(r);
             return <button key={r.id} type="button" className="key" data-state={s} onClick={() => onSelect?.(r.id)}
-              aria-label={`Room ${r.number}, ${roomStateLabel[s].toLowerCase()}${r.openTasks ? `, ${r.openTasks} open tasks` : ''}`}>{r.number}{r.openTasks > 0 && <span className="key__count">{r.openTasks}</span>}</button>;
+              aria-label={`Room ${r.number}, ${roomStateLabel[s].toLowerCase()}${r.openTasks ? `, ${r.openTasks} open ${r.openTasks === 1 ? 'task' : 'tasks'}` : ''}`}>{r.number}{r.openTasks > 0 && <span className="key__count" data-count={r.openTasks} />}</button>;
           })}
         </div></div>
       ))}

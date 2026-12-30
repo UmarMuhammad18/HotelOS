@@ -17,9 +17,9 @@ const affects: Record<LiveEvent['type'], string[]> = {
 /** One socket while signed in and on screen. Events refresh what they touch; reconnecting refreshes everything. */
 export function useLive(onEvent: (e: LiveEvent) => void) {
   const s = useSession(); const server = serverStore.use(); const online = onlineStore.use();
-  const token = s?.token; const propertyId = s?.propertyId;
+  const token = s?.token; const propertyId = s?.propertyId; const waiting = !!s?.user.mustChangePassword;
   useEffect(() => {
-    if (!token || !server || !online) return;
+    if (!token || !server || !online || waiting) return;
     let ws: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined; let flush: ReturnType<typeof setTimeout> | undefined;
     let tries = 0; let stopped = false; let refresh = false; let refused = false;
@@ -47,7 +47,7 @@ export function useLive(onEvent: (e: LiveEvent) => void) {
       socket.onclose = (c) => {
         if (ws !== socket) return;
         ws = null;
-        if (c.code === 4401) { refused = true; return; }
+        if (c.code === 4401 || c.code === 4403) { refused = true; void queryClient.invalidateQueries(); return; } // the next request says why and moves the person on
         // Jitter, so a whole hotel's phones don't reconnect in the same second.
         if (!stopped && AppState.currentState !== 'background') timer = setTimeout(open, Math.min(30_000, 1000 * 2 ** tries++) * (0.7 + Math.random() * 0.6));
       };
@@ -60,5 +60,5 @@ export function useLive(onEvent: (e: LiveEvent) => void) {
     return () => { stopped = true; clearTimeout(flush); sub.remove(); close(); };
     // onEvent is read once per connection on purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, propertyId, server, online]);
+  }, [token, propertyId, server, online, waiting]);
 }

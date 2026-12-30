@@ -113,7 +113,9 @@ export function Suggestions({ items, title = 'Suggested by HotelOS' }: { items?:
   const list = useApi<Suggestion[]>('/suggestions', { status: 'pending' }, !items);
   const { openTask } = useSheets();
   const act = useSend(({ id, verb }: { id: string; verb: 'accept' | 'dismiss' }) => api<{ suggestion: Suggestion; task?: Task }>(`/suggestions/${id}/${verb}`, { method: 'POST' }), ['suggestions', 'overview', 'tasks', 'guests']);
-  const shown = (items ?? list.data ?? []).filter((s) => s.status === 'pending');
+  const [all, setAll] = useState(false);
+  const pending = (items ?? list.data ?? []).filter((s) => s.status === 'pending');
+  const shown = all || pending.length <= 5 ? pending : pending.slice(0, 4);
   const run = (id: string, verb: 'accept' | 'dismiss') => act.mutate({ id, verb }, {
     onSuccess: (r) => (r.task ? toast('Task created', { label: 'Open', run: () => openTask(r.task!.id) }) : toast('Suggestion dismissed')),
     onError: (e) => toast.error(e instanceof ApiError && e.status === 409 ? 'Someone has already dealt with this one.' : e),
@@ -122,13 +124,13 @@ export function Suggestions({ items, title = 'Suggested by HotelOS' }: { items?:
     <Panel title={title}>
       {!items && list.isPending ? <Skeleton height={72} count={2} /> : !items && list.error ? <ErrorState error={list.error} retry={() => list.refetch()} />
         : shown.length === 0 ? <p className="muted">No suggestions waiting. New ones appear when a pattern is worth acting on.</p>
-          : <ul className="rows">{shown.map((s) => {
+          : <><ul className="rows">{shown.map((s) => {
             const busy = act.isPending && act.variables?.id === s.id;
             return <li key={s.id} className="suggest">
               <div><b>{s.title}</b><p>{s.reason}</p><p className="row__meta"><span>{departmentLabel[s.department]}</span>{s.guestName && <span>{s.guestName}</span>}{s.roomNumber && <Tag>Room {s.roomNumber}</Tag>}</p></div>
               <div className="cluster"><Button size="sm" busy={busy} onClick={() => run(s.id, 'accept')}>Create task</Button><Button size="sm" variant="quiet" disabled={busy} onClick={() => run(s.id, 'dismiss')}>Dismiss</Button></div>
             </li>;
-          })}</ul>}
+          })}</ul>{shown.length < pending.length && <div className="more-row"><Button size="sm" onClick={() => setAll(true)}>Show all {pending.length}</Button></div>}</>}
     </Panel>
   );
 }

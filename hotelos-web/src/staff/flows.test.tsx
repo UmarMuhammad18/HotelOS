@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { setSession } from '../lib/api';
 import type { Property, Stay, Task, User } from '../lib/types';
 import { CheckOut } from './CheckIn';
+import { minorAmount } from './logic';
 import Tasks from './Tasks';
 
 const now = new Date().toISOString();
@@ -45,16 +46,44 @@ it('moves a task at once and puts it back when the server refuses', async () => 
   expect(await screen.findByRole('button', { name: 'Take it: Fix tap' })).toBeInTheDocument();
 });
 
+const owing = (n: number) => ({ currency: 'GBP', lines: [{ id: 'l', date: '2026-01-01', description: 'Room', category: 'room', amountMinor: 12400 }], totalMinor: 12400, paidMinor: 12400 - n, balanceMinor: n });
+const leaving = { id: 's', status: 'in_house', roomNumber: '206', checkOut: '2026-01-02', balanceMinor: 12400 } as Stay;
+
 it('checks out with money owing only after an explicit choice', async () => {
-  answer = (_m, _p, body) => ((body as { force?: boolean })?.force ? { body: {} } : { status: 409, body: { error: { code: 'balance_due', message: 'Owes' } } });
-  const stay = { id: 's', roomNumber: '206', checkOut: '2026-01-02', balanceMinor: 12400 } as Stay;
+  answer = (m) => ({ body: m === 'GET' ? owing(12400) : {} });
   const closed = vi.fn();
-  show(<CheckOut open onClose={closed} stay={stay} name="Ada Moss" />);
-  await userEvent.click(screen.getByRole('button', { name: 'Check out' }));
-  const force = await screen.findByRole('button', { name: 'Check out with balance owing' });
+  show(<CheckOut open onClose={closed} stay={leaving} name="Ada Moss" />);
+  await userEvent.click(await screen.findByText('Check out without payment'));
+  const force = screen.getByRole('button', { name: 'Check out with balance owing' });
   expect(force).toBeDisabled();
   await userEvent.click(screen.getByRole('checkbox'));
   await userEvent.click(force);
   await waitFor(() => expect(closed).toHaveBeenCalled());
-  expect(calls.map((c) => c.body)).toEqual([{}, { force: true }]);
+  expect(calls.filter((c) => c.method === 'POST')).toEqual([{ method: 'POST', path: '/stays/s/check-out', body: { force: true } }]);
 });
+
+it('takes payment, then checks out without forcing', async () => {
+  let due = 12400;
+  answer = (m, p, body) => {
+    if (m === 'POST' && p.endsWith('/payments')) { due -= (body as { amountMinor: number }).amountMinor; return { status: 201, body: owing(due) }; }
+    return { body: m === 'GET' ? owing(due) : {} };
+  };
+  const closed = vi.fn();
+  show(<CheckOut open onClose={closed} stay={leaving} name="Ada Moss" />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Record £124.00' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Check out' }));
+  await waitFor(() => expect(closed).toHaveBeenCalled());
+  expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ amountMinor: 12400, method: 'card' }, {}]);
+});
+
+it('keeps bills away from teams that do not handle them', async () => {
+  setSession({ token: 'x', user: { ...user, role: 'staff', department: 'housekeeping' }, properties: [property], propertyId: 'p' });
+  answer = () => ({ status: 409, body: { error: { code: 'balance_due', message: '£124.00 is still to pay on this bill.' } } });
+  show(<CheckOut open onClose={vi.fn()} stay={leaving} name="Ada Moss" />);
+  await userEvent.click(screen.getByRole('button', { name: 'Check out' }));
+  expect(await screen.findByText(/Ask the front desk/)).toBeInTheDocument();
+  expect(screen.queryByText('Check out without payment')).toBeNull();
+  expect(calls.some((c) => c.path.includes('folio'))).toBe(false);
+});
+
+it.each([['120.50', 12050], ['£1,240.5', 124050], ['12,50', 1250], ['0', null], ['-5', null], ['1.234', null], ['abc', null]])('reads the amount %s', (text, minor) => expect(minorAmount(text)).toBe(minor));

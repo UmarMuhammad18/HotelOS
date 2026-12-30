@@ -49,5 +49,8 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
     endedStore.set('Your sign-in has expired. Sign in again to carry on.');
     setSession(null);
   }
+  // The password was reset by an administrator since this phone signed in.
+  const now = sessionStore.get();
+  if (res.status === 403 && data?.error?.code === 'password_change_required' && now && now.token === session?.token && !now.user.mustChangePassword) setSession({ ...now, user: { ...now.user, mustChangePassword: true } });
   throw new ApiError(res.status, data?.error?.code ?? 'error', data?.error?.message ?? 'Something went wrong. Try again.');
 }

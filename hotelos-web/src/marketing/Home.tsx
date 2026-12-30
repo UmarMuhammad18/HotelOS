@@ -1,6 +1,7 @@
 import { brand } from '../lib/brand';
 import { ButtonLink } from '../ui';
 import Building from './Building';
+import { DemoLink, useHasDemo } from './DemoLink';
 import { useMeta } from './useMeta';
 
 function Shot({ name, alt, w, h, phone }: { name: string; alt: string; w: number; h: number; phone?: boolean }) {
@@ -25,14 +26,15 @@ const faq: [string, string][] = [
 ];
 
 export default function Home() {
-  useMeta(`${brand.name}: guest requests, housekeeping and maintenance in one place`, 'HotelOS turns guest requests into tasks for the right team, tracks them until they are done, and shows managers every property in the group. Try the live demo.');
+  const demo = useHasDemo();
+  useMeta(`${brand.name}: guest requests, housekeeping and maintenance in one place`, 'HotelOS turns guest requests into tasks for the right team, tracks them until they are done, and shows managers every property in the group.');
   return <>
     <section className="hero"><div className="mk-wrap hero-grid">
       <div className="hero-copy">
         <h1>The guest in 412 shouldn’t have to ask twice.</h1>
         <p>HotelOS turns each guest request into a task for the right team, tracks it until it’s done and tells the guest. You see how every property is keeping up.</p>
-        <div className="mk-actions"><ButtonLink to="/sign-in" size="lg" className="mk-btn-light">Try the live demo</ButtonLink><ButtonLink to="/demo" size="lg" className="mk-btn-line">Book a walkthrough</ButtonLink></div>
-        <p className="hero-small">The demo opens in one click. Nothing to fill in.</p>
+        <div className="mk-actions"><DemoLink size="lg" className="mk-btn-light" /><ButtonLink to="/demo" size="lg" className="mk-btn-line">Book a walkthrough</ButtonLink></div>
+        {demo && <p className="hero-small">Pick a role and you’re in. Nothing to fill in.</p>}
       </div>
       <Building />
     </div></section>
@@ -85,9 +87,10 @@ export default function Home() {
 }
 
 export function Closing() {
+  const demo = useHasDemo();
   return <section className="closing"><div className="mk-wrap">
-    <h2>Walk through it before you talk to anyone.</h2>
-    <p>Sign in as a guest, a housekeeper, a manager or the group office. When you want to talk about your own hotels, book a walkthrough.</p>
-    <div className="mk-actions"><ButtonLink to="/sign-in" size="lg" className="mk-btn-light">Try the live demo</ButtonLink><ButtonLink to="/demo" size="lg" className="mk-btn-line">Book a walkthrough</ButtonLink></div>
+    <h2>{demo ? 'Walk through it before you talk to anyone.' : 'See it handle your own requests.'}</h2>
+    <p>{demo ? 'Sign in as a guest, a housekeeper, a manager or the group office. When you want to talk about your own hotels, book a walkthrough.' : 'Tell us about your hotels and we’ll show you HotelOS working through them.'}</p>
+    <div className="mk-actions"><DemoLink size="lg" className="mk-btn-light" /><ButtonLink to="/demo" size="lg" className="mk-btn-line">Book a walkthrough</ButtonLink></div>
   </div></section>;
 }

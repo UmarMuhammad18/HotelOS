@@ -35,7 +35,8 @@ function Frame({ user }: { user: User }) {
   const location = useLocation();
   const { roomId, taskId, openTask, closeRoom, closeTask } = useSheets();
   const [panel, setPanel] = useState<'command' | 'emergency' | 'more' | 'password' | null>(null);
-  const close = () => setPanel(null);
+  // A dialog reports its close a moment later, when another may already be open. Only close the one that asked.
+  const shut = (which: typeof panel) => () => setPanel((p) => (p === which ? null : p));
   const overview = useApi<Overview>('/overview');
   const demo = useConfig().data?.demoMode;
   const nav = navFor(user.role);
@@ -47,7 +48,7 @@ function Frame({ user }: { user: User }) {
   // useLive keeps the first callback it is given, so route it through a ref.
   const open = useRef(openTask);
   open.current = openTask;
-  useLive((e) => {
+  const lost = useLive((e) => {
     if (e.type === 'task.created' && e.task.priority === 'emergency')
       toast(`Emergency${e.task.roomNumber ? ` in room ${e.task.roomNumber}` : ''}: ${e.task.title}`, { label: 'Open', run: () => open.current(e.task.id) });
   });
@@ -97,6 +98,7 @@ function Frame({ user }: { user: User }) {
       </header>
 
       <main id="main" className="main" ref={main} tabIndex={-1}>
+        <div role="status">{lost && <p className="lost">Can't reach HotelOS. What you see may be out of date. Trying again.</p>}</div>
         {urgent.length > 0 && <div className="alarm" role="alert"><Siren size={20} aria-hidden />
           <p><b>{urgent[0].roomNumber ? `Emergency in room ${urgent[0].roomNumber}` : 'Emergency'}</b> {urgent[0].title}{urgent.length > 1 && `, and ${urgent.length - 1} more`}</p>
           <Button size="sm" onClick={() => openTask(urgent[0].id)}>Open</Button></div>}
@@ -108,13 +110,13 @@ function Frame({ user }: { user: User }) {
         <button type="button" className={`nav__item${inMore ? ' active' : ''}`} onClick={() => setPanel('more')}><Menu size={20} aria-hidden /><span>More</span></button>
       </nav>
 
-      <Dialog open={panel === 'more'} onClose={close} title="More" sheet>
-        <nav aria-label="More pages" className="more">{nav.filter((n) => !tabs.includes(n)).map((n) => item(n, close))}</nav>
+      <Dialog open={panel === 'more'} onClose={shut('more')} title="More" sheet>
+        <nav aria-label="More pages" className="more">{nav.filter((n) => !tabs.includes(n)).map((n) => item(n, shut('more')))}</nav>
         <Button variant="danger" onClick={emergency}><Siren size={18} aria-hidden />Report emergency</Button>
       </Dialog>
-      <Command open={panel === 'command'} onClose={() => setPanel((p) => (p === 'command' ? null : p))} />
-      <EmergencyDialog open={panel === 'emergency'} onClose={() => setPanel((p) => (p === 'emergency' ? null : p))} />
-      <Dialog open={panel === 'password'} onClose={close} title="Change password"><PasswordForm onDone={close} /></Dialog>
+      <Command open={panel === 'command'} onClose={shut('command')} />
+      <EmergencyDialog open={panel === 'emergency'} onClose={shut('emergency')} />
+      <Dialog open={panel === 'password'} onClose={shut('password')} title="Change password"><PasswordForm onDone={shut('password')} /></Dialog>
       <RoomSheet id={taskId ? null : roomId} onClose={closeRoom} />
       <TaskSheet id={taskId} onClose={closeTask} />
     </div>
@@ -138,10 +140,10 @@ function PropertySwitch({ property }: { property: Property | null }) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   if (!property) return null;
-  const name = <span className="prop__name"><b>{property.name}</b><small>{property.roomCount} rooms, {property.city}</small></span>;
+  const name = <span className="prop__name"><b>{property.name}</b>{" "}<small>{property.roomCount} rooms, {property.city}</small></span>;
   if (list.length < 2) return <div className="prop">{name}</div>;
   return (
-    <Popover label={`Hotel: ${property.name}. Change hotel`} className="prop" align="start" button={<>{name}<ChevronsUpDown size={16} aria-hidden /></>}>
+    <Popover label={`${property.name} ${property.roomCount} rooms, ${property.city}. Change hotel`} className="prop" align="start" button={<>{name}<ChevronsUpDown size={16} aria-hidden /></>}>
       {(close) => <ul className="menu">{list.map((p) => <li key={p.id}><button type="button" aria-current={p.id === property.id || undefined} onClick={() => {
         close();
         if (p.id === property.id) return;
@@ -157,7 +159,7 @@ function Account({ user, onPassword }: { user: User; onPassword: () => void }) {
   const [theme, setT] = useState<Theme>(getTheme);
   const navigate = useNavigate();
   return (
-    <Popover label="Your account" className="top__me" button={<span aria-hidden>{initials(user.name)}</span>}>
+    <Popover label={`Your account, ${initials(user.name)}`} className="top__me" button={<span aria-hidden>{initials(user.name)}</span>}>
       {(close) => (
         <div className="account">
           <div><b>{user.name}</b><small>{user.department ? departmentLabel[user.department] : roleLabel[user.role]}</small>{user.email && <small>{user.email}</small>}</div>

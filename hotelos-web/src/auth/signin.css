@@ -11,3 +11,4 @@
 .signin__demo button { display: grid; align-content: start; gap: 2px; width: 100%; height: 100%; padding: var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); text-align: left; font-size: var(--fs-14); } .signin__demo button:hover:not(:disabled) { background: var(--surface-2); border-color: var(--brand); } .signin__demo button:disabled { opacity: .6; } .signin__demo span { color: var(--text-2); }
 @media (max-width: 959px) { .signin { grid-template-columns: minmax(0, 1fr); } .signin__wall { display: none; } .signin__main { padding: var(--s5) var(--s4); align-content: start; } }
 @media (pointer: coarse) { .signin .segmented button, .signin__help { min-height: 44px; } }
+.signin__over { padding: var(--s3) var(--s4); border-radius: var(--r); background: var(--warn-soft); font-size: var(--fs-14); font-weight: 600; }

@@ -56,3 +56,5 @@ tr[data-off] td:not(:last-child) { opacity: .6; }
   .no-print, .mg .page-head__actions { display: none !important; } .print-only { display: block; }
   .panel, .figures { break-inside: avoid; } .mg { gap: 12px; } .mg .page-head { display: flex !important; }
 }
+.mail { overflow-wrap: anywhere; } @media (min-width: 1200px) { .mail { white-space: nowrap; } }
+.lines .tag { min-width: 96px; justify-content: center; }

@@ -9,11 +9,14 @@ const phrases: Record<string, string> = {
   'rate.accepted': 'Accepted rate for', 'rate.dismissed': 'Dismissed rate for', 'review.replied': 'Replied to', 'review.reply_changed': 'Changed reply to', 'property.updated': 'Updated property',
   'team.added': 'Added to team', 'team.updated': 'Changed access for', 'team.deactivated': 'Deactivated', 'password.changed': 'Changed password for', 'key.created': 'Created API key', 'key.deleted': 'Revoked API key',
   'import.rooms': 'Imported rooms into', 'import.reservations': 'Imported reservations into', 'guest.updated': 'Updated', 'guest.exported': 'Exported data for', 'guest.anonymised': 'Removed personal data for',
-  'room.closed': 'Took out of order', 'room.reopened': 'Put back in use', 'stay.checked_out_unpaid': 'Checked out with a balance due on', 'payment.received': 'Received payment for',
+  'room.closed': 'Took out of order', 'room.reopened': 'Put back in use', 'stay.checked_out_unpaid': 'Checked out with a balance due on', 'payment.received': 'Received payment for', 'payment.recorded': 'Took a payment for', 'password.reset': 'Reset the password for',
   'reservation.created': 'Added reservation', 'reservation.updated': 'Updated reservation', 'demo.reset': 'Reset',
 };
 /** Known actions read as a sentence with their target. New ones fall back to their own words. */
 export const actionLabel = (a: string) => { if (phrases[a]) return phrases[a]; const t = a.replace(/[._]+/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
+
+/** Calendar dates in a target read like dates everywhere else. */
+const readable = (t: string) => t.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (d) => day(d));
 
 export default function Audit() {
   const [limit, setLimit] = useState(100); const [find, setFind] = useState(''); const [action, setAction] = useState(''); const [who, setWho] = useState('');
@@ -34,7 +37,7 @@ export default function Audit() {
           <Field label="Person"><select value={who} onChange={(e) => setWho(e.target.value)}><option value="">Everyone</option>{people.map((a) => <option key={a}>{a}</option>)}</select></Field>
         </div>
         <Panel>{!list.length ? <Empty title={all.length ? 'Nothing matches' : 'Nothing recorded yet'} action={all.length ? <Button onClick={clear}>Clear filters</Button> : undefined}>{all.length ? `Searched the latest ${all.length} entries.` : 'Changes to rates, reviews, team and settings are recorded here.'}</Empty>
-          : groups.map(([d, es]) => <section key={d}><h2 className="log__day">{d}</h2>{es.map((e) => <div key={e.id} className="log__row"><time className="muted num" dateTime={e.createdAt}>{time(e.createdAt, tz)}</time><div><p><strong>{e.actor}</strong> <span className="muted">{((l) => l.charAt(0).toLowerCase() + l.slice(1))(actionLabel(e.action))}</span> {e.target}</p>{e.detail && <p className="muted">{e.detail}</p>}</div></div>)}</section>)}
+          : groups.map(([d, es]) => <section key={d}><h2 className="log__day">{d}</h2>{es.map((e) => <div key={e.id} className="log__row"><time className="muted num" dateTime={e.createdAt}>{time(e.createdAt, tz)}</time><div><p><strong>{e.actor}</strong> <span className="muted">{((l) => l.charAt(0).toLowerCase() + l.slice(1))(actionLabel(e.action))}</span> {readable(e.target)}</p>{e.detail && <p className="muted">{e.detail}</p>}</div></div>)}</section>)}
           {all.length >= limit && limit < 500 && <div style={{ textAlign: 'center', paddingTop: 16 }}><Button busy={q.isFetching} onClick={() => setLimit(Math.min(500, limit + 200))}>Show older entries</Button></div>}
         </Panel></>}
     </div>
