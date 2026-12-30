@@ -1,0 +1,56 @@
+import { StrictMode, Suspense, lazy, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
+import { QueryClientProvider } from '@tanstack/react-query';
+import '@fontsource-variable/hanken-grotesk';
+import '@fontsource/young-serif';
+import './styles/tokens.css';
+import './styles/base.css';
+import { Skeleton, Toaster } from './ui';
+import { queryClient, useSession } from './lib/hooks';
+import type { Role } from './lib/types';
+
+const p = {
+  MLayout: lazy(() => import('./marketing/Layout')), Home: lazy(() => import('./marketing/Home')), Pricing: lazy(() => import('./marketing/Pricing')),
+  Demo: lazy(() => import('./marketing/Demo')), Security: lazy(() => import('./marketing/Security')), Privacy: lazy(() => import('./marketing/Privacy')),
+  SignIn: lazy(() => import('./auth/SignIn')), Shell: lazy(() => import('./app/Shell')),
+  Today: lazy(() => import('./staff/Today')), Rooms: lazy(() => import('./staff/Rooms')), Tasks: lazy(() => import('./staff/Tasks')),
+  Guests: lazy(() => import('./staff/Guests')), GuestPage: lazy(() => import('./staff/GuestPage')), Inbox: lazy(() => import('./staff/Inbox')), Handover: lazy(() => import('./staff/Handover')),
+  Portfolio: lazy(() => import('./manage/Portfolio')), Insights: lazy(() => import('./manage/Insights')), Revenue: lazy(() => import('./manage/Revenue')),
+  Reviews: lazy(() => import('./manage/Reviews')), Team: lazy(() => import('./manage/Team')), Settings: lazy(() => import('./manage/Settings')), Audit: lazy(() => import('./manage/Audit')),
+  GLayout: lazy(() => import('./guest/Layout')), GHome: lazy(() => import('./guest/Home')), GRequests: lazy(() => import('./guest/Requests')),
+  GMessages: lazy(() => import('./guest/Messages')), GBill: lazy(() => import('./guest/Bill')), GOffers: lazy(() => import('./guest/Offers')), GStay: lazy(() => import('./guest/Stay')),
+};
+
+function Allow({ roles, children }: { roles: Role[]; children: ReactNode }) {
+  const s = useSession(); const loc = useLocation();
+  if (!s) return <Navigate to={`/sign-in${roles.includes('guest') ? '?as=guest' : ''}`} state={{ from: loc.pathname + loc.search }} replace />;
+  if (!roles.includes(s.user.role)) return <Navigate to={s.user.role === 'guest' ? '/stay' : '/app'} replace />;
+  return children;
+}
+const staff: Role[] = ['staff', 'manager', 'admin']; const mgmt: Role[] = ['manager', 'admin'];
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode><QueryClientProvider client={queryClient}><BrowserRouter><Suspense fallback={<div style={{ padding: 24 }}><Skeleton height={320} /></div>}>
+    <Routes>
+      <Route element={<p.MLayout />}>
+        <Route index element={<p.Home />} /><Route path="pricing" element={<p.Pricing />} /><Route path="demo" element={<p.Demo />} />
+        <Route path="security" element={<p.Security />} /><Route path="privacy" element={<p.Privacy />} />
+      </Route>
+      <Route path="sign-in" element={<p.SignIn />} />
+      <Route path="app" element={<Allow roles={staff}><p.Shell /></Allow>}>
+        <Route index element={<p.Today />} /><Route path="rooms" element={<p.Rooms />} /><Route path="tasks" element={<p.Tasks />} />
+        <Route path="guests" element={<p.Guests />} /><Route path="guests/:id" element={<p.GuestPage />} />
+        <Route path="inbox" element={<p.Inbox />} /><Route path="inbox/:stayId" element={<p.Inbox />} /><Route path="handover" element={<p.Handover />} />
+        <Route path="insights" element={<Allow roles={mgmt}><p.Insights /></Allow>} /><Route path="revenue" element={<Allow roles={mgmt}><p.Revenue /></Allow>} />
+        <Route path="reviews" element={<Allow roles={mgmt}><p.Reviews /></Allow>} /><Route path="team" element={<Allow roles={mgmt}><p.Team /></Allow>} />
+        <Route path="audit" element={<Allow roles={mgmt}><p.Audit /></Allow>} />
+        <Route path="portfolio" element={<Allow roles={['admin']}><p.Portfolio /></Allow>} /><Route path="settings" element={<Allow roles={['admin']}><p.Settings /></Allow>} />
+      </Route>
+      <Route path="stay" element={<Allow roles={['guest']}><p.GLayout /></Allow>}>
+        <Route index element={<p.GHome />} /><Route path="requests" element={<p.GRequests />} /><Route path="messages" element={<p.GMessages />} />
+        <Route path="bill" element={<p.GBill />} /><Route path="offers" element={<p.GOffers />} /><Route path="details" element={<p.GStay />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes></Suspense><Toaster /></BrowserRouter></QueryClientProvider></StrictMode>,
+);

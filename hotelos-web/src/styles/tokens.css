@@ -1,0 +1,46 @@
+/* HotelOS design tokens. Colours come from a hotel's own materials:
+   the bellhop's uniform (claret), pressed linen, brass keys, evening windows. */
+:root {
+  color-scheme: light;
+  --claret: #6d1433; --claret-deep: #4a0c22; --blush: #f6cfd6; --aubergine: #21182b;
+  --brass: #d9a441; --window: #ffd98a;
+
+  --bg: #f5f4f8; --surface: #ffffff; --surface-2: #eeecf3; --surface-3: #e3e0ea;
+  --line: #dcd8e4; --line-strong: #8d859b;
+  --text: #21182b; --text-2: #5d5569; --text-3: #6f677c;
+  --brand: var(--claret); --brand-hover: #83203f; --on-brand: #ffffff;
+  --brand-soft: #fae7eb; --on-brand-soft: #6d1433; --focus: #3a5bd9;
+
+  /* Status. Always pair with a word or icon, never colour alone. */
+  --ok: #17694c; --ok-soft: #dcf1e7;
+  --warn: #855100; --warn-soft: #fdeccb;
+  --bad: #b3202c; --bad-soft: #fde4e4;
+  --info: #2a4fb8; --info-soft: #e2e9fc;
+  --idle: #5d5569; --idle-soft: #eae7f0;
+
+  /* Room states, used by the rack on every surface */
+  --room-ready: #1f7a59; --room-occupied: #6d1433; --room-dirty: #c98717;
+  --room-cleaning: #4668cf; --room-ooo: #77707f;
+
+  --font: 'Hanken Grotesk Variable', system-ui, sans-serif;
+  --display: 'Young Serif', Georgia, serif;
+  --fs-12: .75rem; --fs-13: .8125rem; --fs-14: .875rem; --fs-16: 1rem; --fs-18: 1.125rem;
+  --fs-22: 1.375rem; --fs-28: 1.75rem; --fs-36: 2.25rem;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px; --s8: 72px;
+  --r-sm: 4px; --r: 8px; --r-lg: 14px; --r-pill: 999px;
+  --shadow-pop: 0 12px 40px -8px rgb(33 24 43 / .28);
+  --ease: cubic-bezier(.2, .7, .2, 1);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #17111f; --surface: #211a2b; --surface-2: #2b2337; --surface-3: #382e46;
+  --line: #3a3047; --line-strong: #8f839f;
+  --text: #f4f0f7; --text-2: #bdb3c9; --text-3: #a398b1;
+  --brand: #f0a7b5; --brand-hover: #f6bfc9; --on-brand: #3d0a1c;
+  --brand-soft: #452033; --on-brand-soft: #fbd5dc; --focus: #9db3ff;
+  --ok: #7ed3ae; --ok-soft: #173b30; --warn: #f0be66; --warn-soft: #43310f;
+  --bad: #ff9c9c; --bad-soft: #4d1d25; --info: #a9bcff; --info-soft: #26315c;
+  --idle: #bdb3c9; --idle-soft: #332a3f;
+  --room-ready: #4fae88; --room-occupied: #d9748a; --room-dirty: #e0a742; --room-cleaning: #8ba3f2; --room-ooo: #8f8699;
+  --shadow-pop: 0 12px 40px -8px rgb(0 0 0 / .6);
+}

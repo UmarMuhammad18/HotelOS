@@ -33,3 +33,12 @@ env/
 # Local SQLite (API)
 hotelos-api/dev.db
 hotelos-api/dev.db-journal
+
+node_modules/
+dist/
+.expo/
+data/
+*.db
+*.db-wal
+*.db-shm
+screenshots/
