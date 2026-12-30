@@ -1,38 +1,48 @@
-# Node ↔ Python Advisor Contract
+# Contract between hotelos-api and hotel_ai
 
-This is the wire contract between `hotelos-api` (Node) and `hotel_ai` (Python).
-Either side can change internally; this spec is what they agree on.
+The advisor thinks and the API acts. The API sends an event, gets a plan back
+and decides what to do with it. The advisor never calls the API.
 
-## Overview
-
-- **Python is an advisor.** It thinks, Node acts.
-- **Node calls Python** for every guest/system event, task-status change, and emergency.
-- **Python returns a `Plan`.** The Plan contains activity-feed events, tool calls Node must execute, an optional guest reply, and any memory updates Python already applied.
-- **Node executes the Plan** in order: broadcast events → call tools → broadcast per-tool success events → send guest reply.
-
-## Endpoints Python exposes
-
-Base URL: set by `PYTHON_ADVISOR_URL` env on the Node side, e.g. `http://localhost:9000/v1`.
+Base URL: `PYTHON_ADVISOR_URL` in hotelos-api, plus `/v1`.
 
 | Method | Path | Purpose |
-|--------|------|---------|
-| POST | `/v1/events` | Main entry — a guest said / did something, get a Plan. |
-| POST | `/v1/tasks/status` | Task status moved, get a Plan with the right guest copy + feed event. |
-| POST | `/v1/emergency` | Hard emergency path (panic button, sensor). Bypasses LLM. |
-| GET  | `/v1/guests/{guest_id}/memory` | Read learned guest memory. |
-| POST | `/v1/guests` | Upsert guest profile (call from PMS / reservation creation). |
-| GET  | `/v1/health` | Liveness. |
+|---|---|---|
+| POST | `/v1/events` | A message or event arrived. Returns a plan. |
+| POST | `/v1/emergency` | Panic button or sensor. Never calls a model. |
+| POST | `/v1/tasks/status` | A task changed status. Returns the guest message. |
+| POST | `/v1/handover` | Shift facts in, a note out. |
+| POST | `/v1/predict` | Preferences and history in, suggestions out. |
+| POST | `/v1/guests` | Store or update a guest: `{"profile": {...}}`. |
+| GET | `/v1/guests/{guest_id}/memory` | What is remembered about a guest. |
+| DELETE | `/v1/guests/{guest_id}?confirm=true` | Erase it. Call this when a guest is anonymised. |
+| GET | `/v1/health` | Liveness. No token needed. |
+| GET | `/v1/health/deep` | Calls the model provider once. |
 
-All routes except `/health` require `Authorization: Bearer <INTERNAL_API_TOKEN>`.
+## Headers
 
-## `POST /v1/events`
+- `Authorization: Bearer <INTERNAL_API_TOKEN>` on everything except `/v1/health`.
+- `X-Advisor-Budget-Ms` (optional): how long the caller will wait, 200 to
+  30000. Used by events, handover and predict. Send a little less than your
+  own timeout. The default is 2000.
+- `Idempotency-Key` (optional): on events and emergency, a repeat within five
+  minutes returns the first plan.
+- `X-Trace-Id` (optional): echoed back, logged, and used as `plan.trace_id`
+  when the event has none.
 
-### Request
+## Errors
+
+`{"detail": ...}` with 401 (bad token), 413 (body over 512 KB), 422 (invalid
+body), 429 (rate limit, never on emergency) or 500. Model trouble is not an
+error: the answer comes from rules with `"source": "rules"`. The caller should
+still time out and carry on with its own rules.
+
+## POST /v1/events
+
 ```json
 {
   "event": {
     "id": "evt_abc",
-    "channel": "guest_chat" | "guest_app" | "voice" | "staff_chat" | "sensor" | "system",
+    "channel": "guest_chat",
     "reservation_id": "r_123",
     "room_number": "412",
     "guest_id": "g_77",
@@ -43,11 +53,10 @@ All routes except `/health` require `Authorization: Bearer <INTERNAL_API_TOKEN>`
   "stay": {
     "guest": {
       "guest_id": "g_77",
-      "full_name": "Ada Lovelace",
+      "full_name": "Ada",
       "vip": true,
       "language": "en",
       "accessibility": { "registered_disability": false, "mobility_aid": "none" },
-      "emergency": { "preferred_language": "en" },
       "preferences": {},
       "past_requests": []
     },
@@ -55,169 +64,152 @@ All routes except `/health` require `Authorization: Bearer <INTERNAL_API_TOKEN>`
     "check_in": "2026-04-23",
     "check_out": "2026-04-25",
     "reservation_id": "r_123",
-    "is_returning_guest": false
+    "is_returning_guest": false,
+    "hotel_timezone": "Europe/London",
+    "quiet_hours_start": "22:00",
+    "quiet_hours_end": "07:00"
   }
 }
 ```
 
-### Response
+`channel` is `guest_chat`, `guest_app`, `voice`, `staff_chat`, `sensor` or
+`system`. Text over 4000 characters is cut. Quiet hours apply only when
+`hotel_timezone` is sent. `past_requests` takes plain sentences.
+
+The response is `{"plan": Plan}`:
+
 ```json
 {
   "plan": {
     "intent": "maintenance_issue",
-    "sentiment": "frustrated",
+    "sentiment": "neutral",
     "priority": "high",
     "emergency": false,
+    "confidence": null,
+    "needs_human_triage": false,
+    "source": "rules",
     "events": [
-      { "agent": "Orchestrator",    "type": "thought",   "message": "Event received via guest_chat..." },
-      { "agent": "Orchestrator",    "type": "decision",  "message": "Routing to: maintenance, guest_relations" },
-      { "agent": "Maintenance AI",  "type": "thought",   "message": "Room 412 reported: Fix AC..." },
-      { "agent": "Maintenance AI",  "type": "decision",  "message": "Opening a high-priority ticket" },
-      { "agent": "Guest Experience","type": "thought",   "message": "Ada Lovelace may need personal attention" },
-      { "agent": "Guest Experience","type": "decision",  "message": "Queueing a Guest Experience check-in" }
+      { "agent": "Maintenance AI", "type": "decision", "message": "Heating or cooling fault (room 412)",
+        "details": "My AC is not working", "priority": "high", "room": "412" }
     ],
     "tool_calls": [
       {
         "tool": "createMaintenanceTicket",
-        "args": { "roomNumber": "412", "issueDescription": "Fix AC" },
-        "broadcast_on_success": {
-          "agent": "Maintenance AI",
-          "type": "alert",
-          "message": "Maintenance ticket created for room 412",
-          "details": "AC not cooling.",
-          "priority": "high",
-          "room": "412"
-        }
-      },
-      {
-        "tool": "assignTask",
-        "args": { "taskType": "guest_relations: VIP guest has an active request...", "roomNumber": "412", "priority": "high" },
-        "broadcast_on_success": {
-          "agent": "Guest Experience",
-          "type": "execution",
-          "message": "Guest Experience follow-up queued for room 412",
-          "priority": "high",
-          "room": "412"
-        }
+        "args": {
+          "roomNumber": "412",
+          "issueDescription": "Heating or cooling fault",
+          "department": "maintenance",
+          "title": "Heating or cooling fault",
+          "details": "My AC is not working",
+          "priority": "high"
+        },
+        "broadcast_on_success": { "agent": "Maintenance AI", "type": "execution", "message": "Maintenance ticket created for room 412" }
       }
     ],
-    "guest_reply": {
-      "message": "Maintenance has been notified about: fix ac...",
-      "locale": "en"
-    },
-    "memory_updates": [
-      { "op": "record_request", "guest_id": "g_77", "summary": "My AC is not working" }
-    ],
+    "guest_reply": { "message": "We're sorry about this. Maintenance has been asked to come to room 412.", "locale": "en" },
+    "memory_updates": [ { "op": "record_request", "guest_id": "g_77", "summary": "maintenance_issue: My AC is not working" } ],
     "trace_id": "trace_xyz",
     "created_at": "2026-04-24T10:00:00Z"
   }
 }
 ```
 
-### Node's execution order
+- `tool` is only ever `assignTask` or `createMaintenanceTicket`.
+- Every call has `department`, `title`, `details`, `priority` and `roomNumber`.
+  `assignTask` also has `taskType`, which is `"<prefix>: <title>"`, or just the
+  title for housekeeping and laundry.
+- `priority` is `low`, `normal`, `high`, `urgent` or `emergency`.
+- `department` is `front_desk`, `housekeeping`, `maintenance`, `food_beverage`,
+  `concierge`, `guest_relations`, `security`, `spa`, `laundry`, `valet`,
+  `reservations`, `accessibility` or `revenue`.
+- `needs_human_triage` means nobody could tell what the guest wants. The plan
+  still has a front desk task.
+- `source` is `model` or `rules`. `confidence` is the model's own estimate and
+  is null for rules.
+- A plan has at least one tool call, except when the guest only says thank you
+  (`intent` is `thanks`).
+- `guest_reply` can be null. `locale` is the language actually used.
+- `events` types are `thought`, `decision`, `execution`, `alert`, `success`,
+  `status_change` and `emergency`.
 
-```text
-for event in plan.events:            # activity feed
-    broadcastFeed(event)
-for call in plan.tool_calls:         # DB writes + side effects
-    try:
-        result = tools[call.tool](call.args)
-        if call.broadcast_on_success:
-            broadcastFeed(call.broadcast_on_success)
-    except err:
-        broadcastFeed({ agent: "Orchestrator", type: "alert",
-                        message: f"Tool {call.tool} failed",
-                        details: str(err) })
-if plan.guest_reply:
-    chatWsReply(plan.guest_reply.message)   # only when /chat WS is the source
+## POST /v1/emergency
+
+```json
+{ "stay": { }, "source": "panic_button", "details": "Button pressed in the bathroom" }
 ```
 
-## `POST /v1/tasks/status`
+Returns a plan with `emergency: true` and tasks for security, the front desk
+and, when `accessibility` says so, accessibility staff.
 
-### Request
+## POST /v1/tasks/status
+
+```json
+{ "task_id": "t_1", "status": "in_progress", "stay": { }, "note": null }
+```
+
+`status` is `pending`, `assigned`, `in_progress`, `completed` or `cancelled`.
+The last three return one feed event and a `guest_reply`. `tool_calls` is
+always empty.
+
+## POST /v1/handover
+
+Every field is optional. `shift` is the shift taking over.
+
 ```json
 {
-  "task_id": "t_1730000000",
-  "status": "pending" | "assigned" | "in_progress" | "completed" | "cancelled",
-  "stay": { ... },
-  "note": "optional staff note"
+  "shift": "night",
+  "property_name": "Aldermoor London",
+  "open_tasks": [
+    { "title": "Leak in bathroom", "department": "maintenance", "priority": "high", "room_number": "412", "overdue": true }
+  ],
+  "completed_count": 31,
+  "arrivals": [ { "guest_name": "Ada Lovelace", "vip": true, "room_number": "501", "note": "Late flight" } ],
+  "departures_count": 12,
+  "flags": [ { "room_number": "208", "text": "Unhappy about noise" } ],
+  "rooms": { "ready": 9, "dirty": 4, "out_of_order": 1 },
+  "note": "Lift engineer due at 07:30"
 }
 ```
 
-### Response
-Plan with:
-- An activity-feed event (`execution` / `success` / `alert`).
-- A `guest_reply` in the guest's locale ("on the way" / "all done" / "cancelled").
-- No `tool_calls` (Node already mutated the DB; advisor just shapes messaging).
+```json
+{ "narrative": "Handover for the night shift at Aldermoor London. 1 task open, 1 overdue. ...", "source": "template" }
+```
 
-## `POST /v1/emergency`
+`narrative` is plain text with a blank line between paragraphs. `source` is
+`model` or `template`. A model's text refers to guests by room, because names
+are not sent to it.
 
-### Request
+## POST /v1/predict
+
 ```json
 {
-  "stay": { ... },
-  "source": "panic_button" | "smoke_detector" | "fall_sensor" | ...,
-  "details": "Guest triggered in-room SOS button"
+  "guest_id": "g_77",
+  "vip": false,
+  "preferences": { "pillow": "foam", "late_checkout": true },
+  "history": [
+    { "check_in": "2026-03-02", "check_out": "2026-03-04", "requests": ["Extra towels please"] },
+    { "check_in": "2026-01-02", "check_out": "2026-01-05", "requests": ["could we have more towels"] }
+  ],
+  "limit": 5
 }
 ```
 
-### Response
-Plan flagged `emergency: true, priority: "emergency"`, with tool_calls dispatching **security, front desk, and accessibility (if registered)** regardless of LLM availability.
+```json
+{
+  "guest_id": "g_77",
+  "suggestions": [
+    {
+      "title": "Put extra towels in the room",
+      "reason": "Asked for towels on 2 of the last 2 stays.",
+      "department": "housekeeping",
+      "evidence": ["Asked before: Extra towels please", "Asked before: could we have more towels"]
+    }
+  ],
+  "source": "rules"
+}
+```
 
-## Enumerations
-
-### `AgentEventType`
-`thought` · `decision` · `execution` · `alert` · `success` · `status_change` · `emergency`
-
-Frontend `ActivityFeed` supports the first six today. `emergency` is **proposed** — negotiate with the Node team to add styling (red banner, sound, etc.). Until then, Python will fall back to `alert` if the team hasn't added `emergency` rendering yet.
-
-### Agent display names
-These are strings the UI shows. Keep them stable.
-
-| Department  | Display name |
-|-------------|--------------|
-| orchestrator | `Orchestrator` |
-| front_desk | `Front Desk AI` (**new — UI may need styling**) |
-| housekeeping | `Housekeeping AI` |
-| concierge | `Concierge AI` |
-| maintenance | `Maintenance AI` |
-| food_beverage | `Room Service AI` (**new**) |
-| guest_relations | `Guest Experience` (matches existing tools.js label) |
-| security | `Security AI` (**new**) |
-| accessibility | `Accessibility AI` (**new**) |
-| revenue | `Revenue AI` |
-
-### Tool names Python emits
-
-All of these already exist in `hotelos-api/src/agents/tools.js`:
-
-- `assignTask({ taskType, roomNumber, priority })`
-- `createMaintenanceTicket({ roomNumber, issueDescription })`
-- `sendMessage({ guestId, message })`
-- `updatePreferences({ guestId, preferences })`
-- `sendUpgradeOffer({ guestId, roomNumber, offerPrice })`
-- `adjustPricing({ roomType, percentage, reason })`
-- `forecastDemand({ dateRange })`
-- `updateTaskStatus({ taskId, newStatus })`
-- `getGuestPreferences({ guestId })`
-- `getTechnicianETA({ ticketId })`
-
-## Proposed additions to Node (negotiation items)
-
-Not blocking for MVP — we work around with `assignTask` — but cleaner long-term:
-
-1. `dispatchSecurity({ roomNumber, severity, reason })` — dedicated security path.
-2. `dispatchAccessibilityAssistance({ roomNumber, mobilityAid, reason })`.
-3. `alertFrontDesk({ roomNumber, reason, priority })`.
-4. Add a structured `accessibility` column on the guests table so we stop stuffing it into free-text `special_requests`.
-5. Add `emergency` to the frontend's ActivityFeed rendering.
-
-## Error handling
-
-- Python returns HTTP 5xx only on real failures. Classification failures degrade internally to a safe "front desk triage" plan.
-- Node should **fail open** — if the Python call times out or 5xx's, Node's existing keyword router can still produce a rough plan so the hotel keeps running. Treat Python as a quality upgrade, not a single point of failure.
-- Timeout recommendation: 5s end-to-end for `/events`, 1s for `/tasks/status`, 2s for `/emergency`.
-
-## Auth
-
-`Authorization: Bearer <INTERNAL_API_TOKEN>` on every request. Rotate quarterly. In prod, consider mTLS between the two services.
+These are proposals. Store them as pending and create a task only when a person
+accepts one. `suggestions` is empty when nothing is recorded to base one on.
+`department` is one of the eight in `hotelos-web/src/lib/types.ts`. `limit` is
+1 to 10.

@@ -31,9 +31,7 @@ def test_expired_entry_is_evicted_lazily():
 
 
 def test_max_entries_evicts_oldest_first():
-    cache: IdempotencyCache[int] = IdempotencyCache(
-        ttl_seconds=60, max_entries=3
-    )
+    cache: IdempotencyCache[int] = IdempotencyCache(ttl_seconds=60, max_entries=3)
     cache.put("a", 1)
     cache.put("b", 2)
     cache.put("c", 3)
@@ -61,9 +59,7 @@ def test_repeated_puts_refresh_value():
 
 
 def test_concurrent_puts_dont_lose_entries():
-    cache: IdempotencyCache[int] = IdempotencyCache(
-        ttl_seconds=60, max_entries=10_000
-    )
+    cache: IdempotencyCache[int] = IdempotencyCache(ttl_seconds=60, max_entries=10_000)
     n = 200
     threads = [threading.Thread(target=cache.put, args=(f"k-{i}", i)) for i in range(n)]
     for t in threads:

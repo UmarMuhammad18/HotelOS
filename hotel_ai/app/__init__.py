@@ -1,1 +1,3 @@
-"""Hotel AI layer package."""
+"""HotelOS advisor service."""
+
+__version__ = "1.0.0"

@@ -1,144 +1,64 @@
-# Hotel AI — Architecture
+# How the advisor works
 
-## 1. What this service does
+## From message to plan
 
-The AI layer is a **stateless-ish HTTP service** that takes guest/system events and produces:
+1. **Emergencies first.** `app/safety/emergency.py` looks for danger by pattern
+   in nine languages. A match sends security and the front desk at emergency
+   priority, plus accessibility staff if the guest has registered needs. No
+   model is called.
+2. **The model classifies** everything else, if one is configured. It returns
+   departments, a summary, a priority and a sentiment as JSON.
+3. **Rules take over** when there is no model, or it fails, runs out of time or
+   returns something unusable. `app/agents/rules.py` knows common requests in
+   six languages. Anything else goes to the front desk, marked
+   `needs_human_triage`.
+4. **Policy** in `app/agents/orchestrator.py` adjusts the result:
+   - VIP requests move from normal to high.
+   - The third problem of the same kind in 24 hours moves up a step and adds
+     guest relations. Different requests do not count.
+   - Routine housekeeping in the property's quiet hours becomes low priority,
+     and the reply says so.
+   - Abuse adds security and guest relations. Swearing about a fault does not.
+   - An emergency that only the model noticed gets the same response as step 1.
+5. **The reply** is a fixed sentence in English, Spanish, French, German,
+   Italian or Portuguese. For other languages the model translates it if there
+   is time. Otherwise it is in English.
 
-1. Tasks for hotel departments.
-2. Notifications for guests and staff.
-3. Updates to a guest memory store.
+## Time
 
-It is owned by the AI team. It does not own UI, persistence of operational data (tasks/notifications for audit), or the PMS. Those live in the general backend.
+Each request has a budget, 2 seconds unless the caller sends
+`X-Advisor-Budget-Ms`. A model call that does not finish inside it is abandoned
+and rules answer. After three provider failures in a row the service stops
+calling the model for 30 seconds.
 
-## 2. Components
+## Untrusted text
 
-```
-         ┌─────────────────────────┐
-Guest →  │ frontend (guest app)    │
-Staff →  │ frontend (staff app)    │
-         └────────────┬────────────┘
-                      │ HTTPS (JSON)
-                      ▼
-              ┌───────────────┐
-              │  Backend API  │   (owns auth, PMS, DB)
-              └───────┬───────┘
-                      │ calls /v1/events, /v1/tasks/status, /v1/emergency
-                      ▼
-        ┌───────────────────────────┐
-        │   Hotel AI Layer (this)   │
-        │  ┌─────────────────────┐  │
-        │  │   Orchestrator      │  │  ← LLM-assisted triage + policy
-        │  │  (classify+route)   │  │
-        │  └─────┬────────┬──────┘  │
-        │        │        │         │
-        │  ┌─────▼──┐  ┌──▼──────┐  │
-        │  │ Dept   │  │ Memory  │  │
-        │  │ Agents │  │ Store   │  │
-        │  └─────┬──┘  └─────────┘  │
-        │        ▼                  │
-        │  TaskBus  NotificationSvc │
-        └────────┬───────┬──────────┘
-                 │       │
-                 ▼       ▼
-        back to Backend for delivery
-```
+Guest messages, preferences and past requests are JSON-encoded before they go
+into a prompt. More important is what the model cannot do: it cannot lower an
+emergency found by pattern, choose a room, name a tool or write to the guest.
+It can still misread a message or write a misleading summary for staff, so
+staff should be able to see the guest's own words next to the task.
 
-## 3. The orchestrator (brain)
+Handover text is rejected if it contains a number that is not in the facts or
+leaves out a room with urgent work. A suggestion is rejected unless it cites a
+recorded preference or an earlier request.
 
-- Receives a `HotelEvent`.
-- Asks the LLM to classify it into `DepartmentAction`s (JSON).
-- Runs **deterministic policy** on top of the LLM output:
-  - **Emergency detection** (regex over a conservative allow-list of safety words).
-  - **Accessibility fan-out** when the guest has registered needs and the event is safety-related.
-  - **VIP fan-out** adds guest_relations.
-- Dispatches each action to a department agent.
-- Publishes the resulting `Task` to the `TaskBus`.
-- Sends any acknowledging `Notification`s.
-- Records the event in guest memory.
+## Personal data
 
-> Rule: **policy always wins over the LLM.** We don't let a statistical model decide whether to dispatch security.
+| Where | What |
+|---|---|
+| Model provider | Message text, preferences, the last five requests, VIP flag, language. For handovers, task titles, rooms, flags and notes. Never names, contact details or accessibility needs, unless someone typed them into that text. |
+| Guest memory | Name, VIP flag, language, preferences and the last 50 requests, shortened to 120 characters. In the process by default, or in the file named by `GUEST_MEMORY_PATH`. `DELETE /v1/guests/{id}?confirm=true` erases it. |
+| Logs | Guest id, VIP flag, language, departments and error types. No message text or names. |
 
-## 4. Department agents
+## Known limits
 
-Each department is a thin class extending `BaseAgent`. Their job is to:
-
-1. Turn a `DepartmentAction` into a concrete `Task` for their department.
-2. Shape the guest-facing acknowledgement (tone, copy).
-3. Optionally enforce department-specific rules (security minimum priority, accessibility minimum priority).
-
-Agents are **pure functions** of (action, stay) → (task, notifications). That keeps them testable without I/O mocks.
-
-### Which departments are agents vs tools?
-
-| Department             | Form          | Rationale |
-|------------------------|---------------|-----------|
-| Front Desk             | Agent         | Human-facing, triage many kinds of requests |
-| Housekeeping           | Agent         | High volume, stands on its own |
-| Concierge              | Agent         | Conversational work, external coordination |
-| Maintenance            | Agent         | High volume, clear SLA |
-| Food & Beverage        | Agent         | Distinct workflow (orders, timing) |
-| Guest Relations        | Agent         | Cross-cuts, gets copied on many events |
-| Security               | Agent         | Emergency handling, strict policy |
-| Accessibility          | Agent         | Safety critical, cross-cuts many events |
-| Reservations           | **Tool/service** called from agents (check-out extension, rebooking). Less conversational. |
-| Revenue / Upsell       | **Tool/service** — fires on specific triggers rather than free-form text. |
-| Spa / Wellness         | Sub-agent of Concierge for MVP; promote to its own agent later. |
-| Laundry                | Sub-agent of Housekeeping for MVP. |
-| Valet / Transport      | Sub-agent of Concierge for MVP. |
-
-This keeps the surface small while still modelling the business.
-
-## 5. Memory & learning
-
-- `GuestMemory` wraps a `MemoryStore` (JSON file in dev, Postgres later).
-- Writes are **explicit and auditable**: `record_preference`, `record_request`, `upsert_from_reservation`. The LLM never mutates memory directly.
-- On every event, the request text is appended to `past_requests` (bounded to 50).
-- Learning points that matter most:
-  - **Preference inference** — e.g. after 3 turndown-before-9pm requests, record `turndown_before_2100=true`.
-  - **Stay-complete summary** — at check-out, summarise the stay and store compactly (run this out-of-band, not on the hot path).
-  - **Proactive hooks** — on check-in, the orchestrator can pre-create tasks from preferences (e.g. foam pillows pre-placed).
-
-Preference inference is the ideal use of an LLM behind a cron/queue — but it must write through `GuestMemory` methods, never directly.
-
-## 6. Emergency & accessibility logic
-
-Two layers:
-
-1. **Hard path** — `/v1/emergency` from sensors/panic buttons. Bypasses the LLM.
-2. **Soft path** — regex trigger in the orchestrator (`_EMERGENCY_PATTERNS`) escalates *any* event.
-
-When either triggers:
-
-- All produced actions are upgraded to `Priority.EMERGENCY`.
-- Security and Front Desk are added if missing.
-- If `guest.accessibility.registered_disability`, Accessibility is added.
-- The AI sends a brief, low-anxiety acknowledgement to the guest (via the triggering department agent's `_guest_ack`).
-
-Responsible handling rules:
-
-- Never log the accessibility struct raw. Use `GuestProfile.redacted()`.
-- Do **not** store medical diagnoses in this service. Keep the AI's view to "needs assistance / yes or no" plus mobility aid category.
-- Accessibility data retention mirrors the PMS's; do not cache longer.
-- Any automated action in emergencies must also create a task so there is a human in the loop — the AI informs; humans act.
-
-## 7. Task lifecycle
-
-```
-AI creates  →  published to TaskBus (status=pending)
-Backend/staff app picks up  →  assigned
-Staff taps "on my way"      →  in_progress     ← AI emits guest "on the way" notif
-Staff taps "complete"       →  completed       ← AI emits guest "all done" notif
-                            ↘  cancelled
-```
-
-The AI does not store tasks long-term. The backend's DB does. The AI cares about status transitions only to produce the right guest messaging.
-
-## 8. Making it feel like real AI (not if/else)
-
-- Use the LLM for **classification + tone**, not for control flow over safety logic.
-- Give the LLM structured output constraints (JSON schema in the prompt).
-- Add a **preference-learning worker** (out-of-band) that summarises prior stays into durable preferences.
-- Let agents use the LLM for **copywriting** the guest acknowledgement so it matches sentiment (frustrated vs neutral).
-- Add **retrieval**: on each event, fetch the last N messages + guest preferences and include them in the classifier prompt.
-- **Multi-step planning** for complex requests: the orchestrator can call the LLM a second time to plan coordination ("AC broken + VIP + late night → also book them a bottle of wine via F&B").
-- Always keep a deterministic **safety rail** around the intelligent layer.
+- Emergency patterns cover English, Spanish, French, German, Italian,
+  Portuguese, Chinese, Japanese and Arabic. Other languages depend on the
+  model. Without one, they go to the front desk as a normal message.
+- Patterns will miss some phrasings. They support trained staff and do not
+  replace alarms or an emergency number.
+- The built-in translations and non-English patterns have not been reviewed by
+  native speakers.
+- Memory is lost on restart unless `GUEST_MEMORY_PATH` is set, and is not
+  shared between replicas.

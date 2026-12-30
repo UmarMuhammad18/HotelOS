@@ -1,632 +1,492 @@
-"""
-Orchestrator — the advisor brain.
+"""Turns a guest or system event into a Plan.
 
-Responsibilities
-----------------
-1. Classify a HotelEvent into one or more DepartmentActions using the LLM,
-   with the guest's memory hydrated into the prompt.
-2. Apply deterministic policy to the classification result so safety
-   doesn't depend on the model:
-     - emergency keywords (life-safety)
-     - accessibility-aware fan-out (incl. non-emergency cases)
-     - VIP fan-out
-     - repeat-issue escalation (Option C)
-     - abuse / threat handling (Option C)
-     - quiet-hours deferral for routine work (Option C)
-     - sentiment-driven Guest Relations fan-out (Phase 2)
-3. Ask each relevant department agent to produce a PlanFragment
-   (already localized into the guest's preferred language).
-4. Merge fragments into a single `Plan` for Node to execute.
-5. Update Python-side guest memory with intent-tagged request summaries.
-
-Localization model
-------------------
-Department agents render their guest_reply directly in the guest's
-preferred language. The orchestrator no longer makes a second LLM
-round trip to translate replies.
-
-Memory hygiene
---------------
-- Every recorded request is intent-tagged AND timestamped (UTC).
-- The fallback path uses "unclassified" so future reads can see the
-  entry was triaged by fallback rules, not the LLM.
-- Stored summaries are truncated to 120 chars.
+Order of decisions:
+  1. Emergencies are matched by pattern and dispatched without a model.
+  2. The model classifies the message, inside the caller's time budget.
+  3. If there is no model, or it fails, keyword rules classify it instead.
+  4. Policy written in code sets priorities and adds departments. The model
+     cannot lower an emergency, choose a room or name a tool.
 """
 
 from __future__ import annotations
 
-import re
-from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Iterable
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-if TYPE_CHECKING:
-    from app.services.outcome_recorder import OutcomeRecorder
-
-try:
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-except ImportError:  # pragma: no cover
-    ZoneInfo = None  # type: ignore[assignment]
-    ZoneInfoNotFoundError = Exception  # type: ignore[assignment,misc]
-
-from app.agents.accessibility import AccessibilityAgent
-from app.agents.base import BaseAgent, PlanFragment
 from app.agents.classify_prompt import CLASSIFY_SYSTEM
-from app.agents.concierge import ConciergeAgent
-from app.agents.fnb import FoodBeverageAgent
-from app.agents.front_desk import FrontDeskAgent
-from app.agents.guest_relations import GuestRelationsAgent
-from app.agents.housekeeping import HousekeepingAgent
-from app.agents.maintenance import MaintenanceAgent
-from app.agents.reservations import ReservationsAgent
-from app.agents.revenue import RevenueAgent
-from app.agents.security import ABUSE_MARKER, SecurityAgent
-from app.agents.spa import SpaAgent
+from app.agents.departments import DEPARTMENTS, plan_action
+from app.agents.replies import reply
+from app.agents.rules import Classification, classify_by_rules, is_thanks
 from app.config import get_settings
 from app.llm.client import LLMClient
+from app.llm.deadline import Deadline, call_within
 from app.llm.validate import normalize_classify_result
-from app.memory.guest_memory import GuestMemory
+from app.memory.guest_memory import GuestMemory, decode_request
 from app.models import (
-    ALLOWED_LLM_DEPARTMENTS,
     AgentEvent,
     AgentEventType,
     Department,
     DepartmentAction,
+    GuestProfile,
     GuestReply,
     HotelEvent,
     MemoryUpdate,
+    MobilityAid,
     Plan,
     Priority,
     StayContext,
 )
-from app.models.guest import GuestProfile
+from app.safety import looks_abusive, looks_like_emergency, looks_like_self_harm, untrusted
+from app.safety.text import one_line
 from app.utils.logging import get_logger
+from app.utils.tracing import get_trace_id
 
 log = get_logger(__name__)
 
-
-# Classification prompt lives in app.agents.classify_prompt (Phase 2).
-# Imported as CLASSIFY_SYSTEM above.
-
-
-# --- Deterministic safety signals ---------------------------------------------
-
-_EMERGENCY_PATTERNS = re.compile(
-    r"("
-    r"\b(?:help(?:\s*me)?|emergency|panic|sos)\b"
-    r"|\b(?:fire|smoke|burning)\b"
-    r"|\b(?:bleeding|chest\s*pain|can'?t\s*breathe|choking|overdos(?:e|ed|ing))\b"
-    r"|\b(?:allergic\s*reaction|anaphylactic|unconscious|fallen|can'?t\s*move)\b"
-    r"|\b(?:gas\s*leak|flooding|flood\s+in)\b"
-    r"|\bstuck\s+in(?:\s+\w+){0,2}\s+(?:lift|elevator)\b"
-    r"|\b(?:intruder|attacked|assault(?:ed)?|threat(?:ened)?)\b"
-    r")",
-    re.IGNORECASE,
+_PRIORITY_ORDER = [
+    Priority.LOW,
+    Priority.NORMAL,
+    Priority.HIGH,
+    Priority.URGENT,
+    Priority.EMERGENCY,
+]
+_TRIAGE_BELOW = 0.55
+_PROBLEM_INTENTS = ("issue", "complaint", "problem", "fault")
+_QUIET_DEFERRABLE = frozenset(
+    {Department.HOUSEKEEPING, Department.LAUNDRY, Department.SPA, Department.REVENUE}
+)
+_ACCESS_WORDS = (
+    "elevator",
+    "lift",
+    "stairs",
+    "stairwell",
+    "evacuat",
+    "drill",
+    "alarm",
+    "change room",
+    "move room",
+    "wheelchair",
+    "walker",
+    "service animal",
+    "can't reach",
+    "can't get to",
 )
 
 
-def looks_like_emergency(text: str) -> bool:
-    return bool(_EMERGENCY_PATTERNS.search(text or ""))
+def _minutes(clock_time: str | None, default_hour: int) -> int:
+    """ "22:30" as minutes since midnight, or the default hour if it is unusable."""
+    hours, _, minutes = (clock_time or "").strip().partition(":")
+    if hours.isdecimal() and minutes.isdecimal() and int(hours) < 24 and int(minutes) < 60:
+        return int(hours) * 60 + int(minutes)
+    return default_hour * 60
 
 
-_ACCESS_RELEVANT_PATTERNS = re.compile(
-    r"\b("
-    r"elevator|lift|stairs?|stairwell"
-    r"|evacuat(?:e|ion|ing)|drill|alarm"
-    r"|move\s+rooms?|change\s+rooms?|relocate"
-    r"|wheelchair|cane|walker|service\s*animal"
-    r"|can'?t\s*reach|can'?t\s*get\s*to"
-    r")\b",
-    re.IGNORECASE,
-)
-
-
-def looks_access_relevant(text: str) -> bool:
-    return bool(_ACCESS_RELEVANT_PATTERNS.search(text or ""))
-
-
-_ABUSE_PATTERNS = re.compile(
-    r"("
-    r"\bf[\W_]*u[\W_]*c[\W_]*k(?:ing|er|ed|s)?\b"
-    r"|\bkill\s+(?:you|yourself|myself)\b"
-    r"|\bi\s*will\s*(?:hurt|kill|hit)\b"
-    r"|\bpiece\s+of\s+(?:shit|trash)\b"
-    r"|\bshut\s+up\b"
-    r"|\byou(?:\s+\w+){0,3}\s+(?:idiot|moron|stupid|asshole)\b"
-    r")",
-    re.IGNORECASE,
-)
-
-
-def looks_abusive(text: str) -> bool:
-    return bool(_ABUSE_PATTERNS.search(text or ""))
-
-
-def in_quiet_hours(now: datetime, tz_name: str, start_hour: int, end_hour: int) -> bool:
-    """Is `now` within [start_hour, end_hour) in the hotel's local time?"""
-    if tz_name in ("UTC", "Etc/UTC", ""):
-        local = now
-    elif ZoneInfo is None:
-        local = now.replace(tzinfo=None)
-    else:
-        try:
-            local = now.astimezone(ZoneInfo(tz_name))
-        except ZoneInfoNotFoundError:
-            log.warning("unknown_hotel_timezone", extra={"tz": tz_name})
-            local = now
-    h = local.hour
-    if start_hour == end_hour:
+def in_quiet_hours(now: datetime, stay: StayContext) -> bool:
+    """Is it quiet hours at the hotel? False when the hotel's timezone is unknown."""
+    if not stay.hotel_timezone:
         return False
-    if start_hour < end_hour:
-        return start_hour <= h < end_hour
-    return h >= start_hour or h < end_hour
-
-
-_QUIET_DEFERRABLE: frozenset[Department] = frozenset({
-    Department.HOUSEKEEPING,
-    Department.LAUNDRY,
-    Department.SPA,
-    Department.REVENUE,
-})
+    try:
+        local = now.astimezone(ZoneInfo(stay.hotel_timezone))
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        log.warning("unknown_hotel_timezone")
+        return False
+    settings = get_settings()
+    start = _minutes(stay.quiet_hours_start, settings.quiet_hours_start)
+    end = _minutes(stay.quiet_hours_end, settings.quiet_hours_end)
+    minute = local.hour * 60 + local.minute
+    if start <= end:
+        return start <= minute < end
+    return minute >= start or minute < end
 
 
 class Orchestrator:
     def __init__(
         self,
-        llm: LLMClient,
+        llm: LLMClient | None,
         memory: GuestMemory,
-        outcome_recorder: "OutcomeRecorder | None" = None,
-        property_id: str = "default",
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.llm = llm
         self.memory = memory
-        self._outcome_recorder = outcome_recorder
-        self._property_id = property_id
+        self.clock = clock
 
-        housekeeping = HousekeepingAgent(llm)
-        concierge = ConciergeAgent(llm)
+    # --- entry points ---------------------------------------------------------
 
-        self._agents: dict[Department, BaseAgent] = {
-            Department.FRONT_DESK: FrontDeskAgent(llm),
-            Department.HOUSEKEEPING: housekeeping,
-            Department.CONCIERGE: concierge,
-            Department.MAINTENANCE: MaintenanceAgent(llm),
-            Department.FOOD_BEVERAGE: FoodBeverageAgent(llm),
-            Department.GUEST_RELATIONS: GuestRelationsAgent(llm),
-            Department.SECURITY: SecurityAgent(llm),
-            Department.ACCESSIBILITY: AccessibilityAgent(llm),
-            Department.SPA: SpaAgent(llm),
-            Department.RESERVATIONS: ReservationsAgent(llm),
-            Department.REVENUE: RevenueAgent(llm),
-            Department.LAUNDRY: housekeeping,
-            Department.VALET: concierge,
-        }
-
-    def build_plan(self, event: HotelEvent, stay: StayContext) -> Plan:
+    def build_plan(
+        self, event: HotelEvent, stay: StayContext, deadline: Deadline | None = None
+    ) -> Plan:
+        """Plan the response to one event. Always returns a plan to act on."""
+        deadline = deadline or Deadline(get_settings().advisor_budget_ms / 1000)
         log.info(
             "event_received",
             extra={
                 "event_id": event.id,
-                "guest": stay.guest.redacted(),
                 "channel": event.channel.value,
+                "guest": stay.guest.redacted(),
             },
         )
+        if looks_like_emergency(event.text):
+            return self._emergency_plan(event, stay)
 
-        self.memory.upsert_from_reservation(stay.guest)
+        profile = self._remember_guest(stay.guest)
+        if is_thanks(event.text):
+            return self._thanks_plan(event, stay)
 
-        llm_result = self._classify(event, stay)
-        actions = [DepartmentAction.model_validate(a) for a in llm_result["actions"]]
-        intent = llm_result.get("intent", "")
-        sentiment = llm_result.get("sentiment", "neutral")
+        result, source = self._classify(event, stay, profile, deadline)
+        if any(a.priority == Priority.EMERGENCY for a in result.actions):
+            # The model saw danger the patterns missed, such as another language.
+            return self._emergency_plan(event, stay, result.actions, source="model")
 
-        actions = list(self._apply_policy(actions, event, stay, intent, sentiment))
+        repeats = self._repeat_count(stay.guest.guest_id, result.intent)
+        actions, deferred = self._apply_policy(result, event, stay, repeats)
+        plan = Plan(
+            intent=result.intent,
+            sentiment=result.sentiment,
+            priority=_top_priority(actions).value,
+            confidence=result.confidence,
+            needs_human_triage=not result.understood
+            or (result.confidence is not None and result.confidence < _TRIAGE_BELOW),
+            source=source,
+            trace_id=event.trace_id or get_trace_id() or None,
+        )
+        self._fill(plan, actions, event, stay)
+        plan.guest_reply = self._choose_reply(result, actions, deferred, event, stay, deadline)
+        self._record_request(plan, event, stay)
+        log.info(
+            "plan_built",
+            extra={
+                "event_id": event.id,
+                "intent": plan.intent,
+                "priority": plan.priority,
+                "source": plan.source,
+                "departments": [a.department.value for a in actions],
+            },
+        )
+        return plan
 
-        plan_events: list[AgentEvent] = [
+    def build_emergency_plan(self, event: HotelEvent, stay: StayContext) -> Plan:
+        """Plan for a panic button or sensor. Uses no model, whatever the text says."""
+        return self._emergency_plan(event, stay)
+
+    # --- emergencies ----------------------------------------------------------
+
+    def _emergency_plan(
+        self,
+        event: HotelEvent,
+        stay: StayContext,
+        found: list[DepartmentAction] | None = None,
+        source: Literal["model", "rules"] = "rules",
+    ) -> Plan:
+        details = one_line(event.text, 500)
+        self_harm = looks_like_self_harm(event.text)
+        summary = "Guest may be at risk: go now" if self_harm else "Emergency: go now"
+
+        actions = [
+            DepartmentAction(department=d, summary=summary, details=details)
+            for d in (Department.SECURITY, Department.FRONT_DESK)
+        ]
+        for action in found or []:
+            if action.department == Department.REVENUE:
+                continue
+            if all(a.department != action.department for a in actions):
+                actions.append(action)
+        needs = stay.guest.accessibility
+        if needs.registered_disability or needs.requires_evacuation_assistance:
+            actions = [a for a in actions if a.department != Department.ACCESSIBILITY]
+            actions.append(
+                DepartmentAction(
+                    department=Department.ACCESSIBILITY,
+                    summary="Guest needs assistance in an emergency",
+                    details=_access_details(stay),
+                )
+            )
+        actions = [a.model_copy(update={"priority": Priority.EMERGENCY}) for a in actions]
+
+        plan = Plan(
+            intent="emergency",
+            sentiment="distressed",
+            priority=Priority.EMERGENCY.value,
+            emergency=True,
+            source=source,
+            trace_id=event.trace_id or get_trace_id() or None,
+        )
+        self._fill(plan, actions, event, stay)
+        plan.guest_reply = reply(
+            "self_harm" if self_harm else "emergency", stay.guest.language, stay.room_number
+        )
+        self._remember_guest(stay.guest)
+        self._record_request(plan, event, stay)
+        log.warning("emergency_plan", extra={"event_id": event.id, "source": plan.source})
+        return plan
+
+    # --- classification -------------------------------------------------------
+
+    def _classify(
+        self,
+        event: HotelEvent,
+        stay: StayContext,
+        profile: GuestProfile | None,
+        deadline: Deadline,
+    ) -> tuple[Classification, Literal["model", "rules"]]:
+        llm = self.llm
+        if llm is None:
+            return classify_by_rules(event.text), "rules"
+        user = (
+            f"Guest context:\n{_context_block(stay, profile)}\n\n"
+            f"Current event (channel={event.channel.value}), as a JSON string:\n"
+            f"{untrusted(event.text)}"
+        )
+        try:
+            raw = call_within(
+                deadline, lambda: llm.classify_json(system=CLASSIFY_SYSTEM, user=user)
+            )
+            clean = normalize_classify_result(raw)
+            return (
+                Classification(
+                    actions=[DepartmentAction.model_validate(a) for a in clean["actions"]],
+                    intent=clean["intent"],
+                    sentiment=clean["sentiment"],
+                    confidence=clean["confidence"],
+                ),
+                "model",
+            )
+        except Exception as error:
+            log.warning(
+                "classify_fell_back_to_rules",
+                extra={"event_id": event.id, "error_type": type(error).__name__},
+            )
+            return classify_by_rules(event.text), "rules"
+
+    # --- policy ---------------------------------------------------------------
+
+    def _apply_policy(
+        self, result: Classification, event: HotelEvent, stay: StayContext, repeats: int
+    ) -> tuple[list[DepartmentAction], bool]:
+        """Set priorities and add departments. Returns (actions, any work deferred)."""
+        settings = get_settings()
+        is_repeat = repeats >= settings.repeat_issue_threshold
+        quiet = in_quiet_hours(self.clock(), stay)
+        abusive = looks_abusive(event.text)
+        deferred = False
+
+        actions: list[DepartmentAction] = []
+        for action in result.actions:
+            priority, notes = action.priority, [action.details]
+            if is_repeat:
+                priority = _bump(priority)
+                notes.append(
+                    f"Reported {repeats + 1} times in {settings.repeat_issue_window_hours} hours."
+                )
+            elif stay.guest.vip and priority == Priority.NORMAL:
+                priority = Priority.HIGH
+            if (
+                quiet
+                and action.department in _QUIET_DEFERRABLE
+                and _rank(priority) <= _rank(Priority.NORMAL)
+            ):
+                priority = Priority.LOW
+                deferred = True
+                notes.append("Quiet hours: leave until morning unless the guest asks again.")
+            if action.department == Department.REVENUE:
+                priority = min(priority, Priority.NORMAL, key=_rank)
+            if action.department in (Department.SECURITY, Department.ACCESSIBILITY):
+                priority = max(priority, Priority.HIGH, key=_rank)
+            actions.append(
+                action.model_copy(
+                    update={"priority": priority, "details": " ".join(n for n in notes if n)}
+                )
+            )
+
+        top = _top_priority(actions)
+
+        def add(department: Department, summary: str, details: str, priority: Priority) -> None:
+            if all(a.department != department for a in actions):
+                actions.append(
+                    DepartmentAction(
+                        department=department, summary=summary, details=details, priority=priority
+                    )
+                )
+
+        if abusive:
+            add(
+                Department.SECURITY,
+                "Review an abusive message",
+                one_line(event.text, 500),
+                Priority.HIGH,
+            )
+        if is_repeat:
+            add(
+                Department.GUEST_RELATIONS,
+                "Follow up on a repeated problem",
+                f"Same kind of request {repeats + 1} times in "
+                f"{settings.repeat_issue_window_hours} hours.",
+                Priority.HIGH,
+            )
+        elif abusive or result.sentiment in ("frustrated", "distressed"):
+            add(
+                Department.GUEST_RELATIONS,
+                "Follow up with an unhappy guest",
+                "The message reads as unhappy.",
+                top,
+            )
+        text = event.text.lower().replace("\u2019", "'")
+        if (
+            stay.guest.accessibility.registered_disability
+            and _rank(top) >= _rank(Priority.HIGH)
+            and any(word in text for word in _ACCESS_WORDS)
+        ):
+            add(
+                Department.ACCESSIBILITY,
+                "Check the guest can get around",
+                _access_details(stay),
+                top,
+            )
+        return actions, deferred
+
+    def _choose_reply(
+        self,
+        result: Classification,
+        actions: list[DepartmentAction],
+        deferred: bool,
+        event: HotelEvent,
+        stay: StayContext,
+        deadline: Deadline,
+    ) -> GuestReply | None:
+        requested = [a for a in result.actions if DEPARTMENTS[a.department].reply]
+        if looks_abusive(event.text):
+            key = "abuse"
+        elif any(a.department == Department.GUEST_RELATIONS for a in actions):
+            key = "recovery"
+        elif not requested:
+            return None
+        elif deferred and len(actions) == 1:
+            key = "deferred"
+        elif len(requested) > 1:
+            key = "team"
+        else:
+            key = DEPARTMENTS[requested[0].department].reply or "team"
+        return reply(key, stay.guest.language, stay.room_number, self.llm, deadline)
+
+    # --- shared ---------------------------------------------------------------
+
+    def _fill(
+        self, plan: Plan, actions: list[DepartmentAction], event: HotelEvent, stay: StayContext
+    ) -> None:
+        plan.events = [
             AgentEvent(
                 agent="Orchestrator",
                 type=AgentEventType.THOUGHT,
-                message=f'Event received via {event.channel.value}: "{event.text[:140]}"',
-                details=f"guest_id={stay.guest.guest_id} room={stay.room_number}",
+                message=f'Received by {event.channel.value}: "{one_line(event.text, 140)}"',
+                room=stay.room_number,
             ),
             AgentEvent(
                 agent="Orchestrator",
                 type=AgentEventType.DECISION,
-                message=self._routing_summary(actions),
-                details=(
-                    f"intent={intent} sentiment={sentiment} "
-                    f"confidence={llm_result.get('confidence', 'n/a')}"
-                ),
+                message="Routing to: " + ", ".join(a.department.value for a in actions),
+                details=f"intent={plan.intent} sentiment={plan.sentiment} source={plan.source}",
+                room=stay.room_number,
             ),
         ]
-
-        confidence = llm_result.get("confidence")
-        try:
-            confidence = float(confidence) if confidence is not None else None
-            if confidence is not None:
-                confidence = max(0.0, min(1.0, confidence))
-        except (TypeError, ValueError):
-            confidence = None
-
-        TRIAGE_THRESHOLD = 0.55
-        needs_triage = confidence is not None and confidence < TRIAGE_THRESHOLD
-
-        plan = Plan(
-            intent=intent,
-            sentiment=sentiment,
-            priority=self._top_priority(actions).value,
-            emergency=any(a.priority == Priority.EMERGENCY for a in actions),
-            confidence=confidence,
-            needs_human_triage=needs_triage,
-            trace_id=event.trace_id,
-        )
-        plan.events.extend(plan_events)
-
-        per_action_fragments: list[tuple[DepartmentAction, PlanFragment]] = []
         for action in actions:
-            agent = self._agents.get(action.department)
-            if not agent:
-                log.warning(
-                    "no_agent_for_department",
-                    extra={"department": action.department.value},
+            events, call = plan_action(action, stay)
+            plan.events.extend(events)
+            plan.tool_calls.append(call)
+
+    def _thanks_plan(self, event: HotelEvent, stay: StayContext) -> Plan:
+        return Plan(
+            intent="thanks",
+            sentiment="positive",
+            priority=Priority.LOW.value,
+            events=[
+                AgentEvent(
+                    agent="Orchestrator",
+                    type=AgentEventType.THOUGHT,
+                    message="The guest said thank you. Nothing to do.",
+                    room=stay.room_number,
                 )
-                continue
-            fragment: PlanFragment = agent.handle(action, stay)
-            plan.events.extend(fragment.events)
-            plan.tool_calls.extend(fragment.tool_calls)
-            plan.memory_updates.extend(fragment.memory_updates)
-            per_action_fragments.append((action, fragment))
-
-        plan.guest_reply = self._pick_guest_reply(per_action_fragments)
-
-        recorded_intent = intent or "unclassified"
-        recorded_summary = event.text
-        self.memory.record_request(
-            stay.guest.guest_id,
-            recorded_summary,
-            intent=recorded_intent,
+            ],
+            guest_reply=reply("thanks", stay.guest.language),
+            trace_id=event.trace_id or get_trace_id() or None,
         )
+
+    # Memory is a convenience. If it fails, the guest still gets an answer.
+
+    def _remember_guest(self, guest: GuestProfile) -> GuestProfile | None:
+        try:
+            return self.memory.upsert_from_reservation(guest)
+        except Exception as error:
+            log.error("memory_write_failed", extra={"error_type": type(error).__name__})
+            return None
+
+    def _repeat_count(self, guest_id: str, intent: str) -> int:
+        # Three different requests in a day is a normal stay. Three problems is not.
+        if not any(word in intent.lower() for word in _PROBLEM_INTENTS):
+            return 0
+        window = timedelta(hours=get_settings().repeat_issue_window_hours)
+        try:
+            return self.memory.count_recent_intents(guest_id, intent, within=window)
+        except Exception as error:
+            log.error("memory_read_failed", extra={"error_type": type(error).__name__})
+            return 0
+
+    def _record_request(self, plan: Plan, event: HotelEvent, stay: StayContext) -> None:
+        summary = one_line(event.text, 120)
+        try:
+            self.memory.record_request(stay.guest.guest_id, summary, intent=plan.intent)
+        except Exception as error:
+            log.error("memory_write_failed", extra={"error_type": type(error).__name__})
+            return
         plan.memory_updates.append(
             MemoryUpdate(
                 op="record_request",
                 guest_id=stay.guest.guest_id,
-                summary=f"{recorded_intent}: {recorded_summary[:120]}",
+                summary=f"{plan.intent}: {summary}",
             )
         )
 
-        if self._outcome_recorder is not None:
-            try:
-                self._outcome_recorder.record_plan(
-                    plan=plan,
-                    event=event,
-                    stay=stay,
-                    actions=actions,
-                    property_id=self._property_id,
-                )
-            except Exception as exc:  # noqa: BLE001
-                log.error(
-                    "outcome_record_call_failed",
-                    extra={"event_id": event.id, "error": str(exc)},
-                )
 
-        return plan
+def _context_block(stay: StayContext, profile: GuestProfile | None) -> str:
+    """What the model may know. Names, contact details, room numbers and
+    accessibility needs are left out: classification does not need them."""
+    lines = [
+        f"VIP: {'yes' if stay.guest.vip else 'no'}",
+        f"Preferred language: {untrusted(one_line(stay.guest.language, 20))}",
+    ]
+    history = profile.past_requests if profile else []
+    lines.append(f"Returning guest: {'yes' if history or stay.is_returning_guest else 'no'}")
+    if profile and profile.preferences:
+        known = {one_line(k, 40): one_line(v, 80) for k, v in list(profile.preferences.items())[:8]}
+        lines.append(f"Known preferences: {untrusted(known)}")
+    if history:
+        recent = [one_line(decode_request(line)[2], 160) for line in history[-5:]]
+        lines.append(f"Recent requests, oldest first: {untrusted(recent)}")
+    return "\n".join(lines)
 
-    def _classify(self, event: HotelEvent, stay: StayContext) -> dict:
-        profile = self.memory.get_profile(stay.guest.guest_id)
-        context_block = self._build_context_block(stay, profile)
-        user_message = (
-            f"Guest context:\n{context_block}\n\n"
-            f"Current event (channel={event.channel.value}):\n{event.text}"
-        )
 
-        try:
-            raw = self.llm.classify_json(system=CLASSIFY_SYSTEM, user=user_message)
-            # Normalise aliases / clamp confidence / drop bad actions
-            raw = normalize_classify_result(raw)
-            kept = []
-            for a in raw["actions"]:
-                try:
-                    parsed = DepartmentAction.model_validate(a)
-                    if parsed.department not in ALLOWED_LLM_DEPARTMENTS:
-                        log.warning(
-                            "invalid_llm_department",
-                            extra={"department": str(parsed.department)},
-                        )
-                        continue
-                    kept.append(parsed.model_dump(mode="json"))
-                except Exception as e:  # noqa: BLE001
-                    log.warning(
-                        "invalid_llm_action",
-                        extra={"action": a, "error": str(e)},
-                    )
-            if not kept:
-                raise ValueError("no valid actions after validation")
-            raw["actions"] = kept
-            return raw
-        except Exception as e:  # noqa: BLE001
-            log.error(
-                "llm_classify_failed",
-                extra={"event_id": event.id, "error": str(e)},
-            )
-            return {
-                "actions": [{
-                    "department": Department.FRONT_DESK.value,
-                    "summary": "Guest request needs triage",
-                    "details": event.text,
-                    "priority": Priority.NORMAL.value,
-                    "requires_coordination_with": [],
-                }],
-                "intent": "unclassified",
-                "sentiment": "neutral",
-                "confidence": 0.3,
-            }
+def _access_details(stay: StayContext) -> str:
+    needs = stay.guest.accessibility
+    parts = ["Guest has registered accessibility needs."]
+    if needs.mobility_aid != MobilityAid.NONE:
+        parts.append(f"Mobility aid: {needs.mobility_aid.value.replace('_', ' ')}.")
+    if needs.hearing_impairment:
+        parts.append("May not hear alarms or knocking.")
+    if needs.visual_impairment:
+        parts.append("May need guiding.")
+    if needs.requires_evacuation_assistance:
+        parts.append("Needs help to evacuate.")
+    return " ".join(parts)
 
-    @staticmethod
-    def _build_context_block(stay: StayContext, profile: GuestProfile | None) -> str:
-        from app.memory.guest_memory import decode_request
 
-        lines: list[str] = []
-        lines.append(f"Guest: {stay.guest.full_name or stay.guest.guest_id}")
-        lines.append(f"Room: {stay.room_number}")
-        lines.append(
-            f"Stay: check-in {stay.check_in.isoformat()} → check-out {stay.check_out.isoformat()}"
-        )
+def _rank(priority: Priority) -> int:
+    return _PRIORITY_ORDER.index(priority)
 
-        flags: list[str] = []
-        if stay.guest.vip:
-            flags.append("VIP")
-        access = getattr(stay.guest, "accessibility", None)
-        if access and getattr(access, "registered_disability", False):
-            flags.append("accessibility needs")
-            if getattr(access, "requires_evacuation_assistance", False):
-                flags.append("evacuation assistance required")
-            mobility = getattr(access, "mobility_aid", None)
-            if mobility is not None and getattr(mobility, "value", "none") not in (
-                "none", None, ""
-            ):
-                flags.append(f"mobility aid: {mobility.value}")
-        if flags:
-            lines.append("Flags: " + ", ".join(flags))
 
-        language = getattr(stay.guest, "language", None)
-        if language:
-            lines.append(f"Preferred language: {language}")
+def _top_priority(actions: list[DepartmentAction]) -> Priority:
+    return max((a.priority for a in actions), key=_rank, default=Priority.NORMAL)
 
-        if profile and profile.past_requests:
-            lines.append(
-                f"Returning guest: yes ({len(profile.past_requests)} prior requests on file)"
-            )
-        else:
-            lines.append("Returning guest: no / first request this stay")
 
-        preferences = getattr(profile, "preferences", None) if profile else None
-        if preferences:
-            pref_lines = [f"  - {k}: {v}" for k, v in list(preferences.items())[:8]]
-            lines.append("Known preferences:")
-            lines.extend(pref_lines)
-
-        if profile and profile.past_requests:
-            recent = profile.past_requests[-5:]
-            lines.append("Recent requests (oldest → newest):")
-            for r in recent:
-                _i, _ts, summary = decode_request(r)
-                lines.append(f"  - {summary[:160]}")
-
-        return "\n".join(lines)
-
-    def _apply_policy(
-        self,
-        actions: list[DepartmentAction],
-        event: HotelEvent,
-        stay: StayContext,
-        intent: str,
-        sentiment: str = "neutral",
-    ) -> Iterable[DepartmentAction]:
-        """Apply non-LLM safety/escalation rules."""
-        settings = get_settings()
-
-        emergency = looks_like_emergency(event.text)
-        access_relevant = looks_access_relevant(event.text)
-        abusive = looks_abusive(event.text)
-        has_access_needs = stay.guest.accessibility.registered_disability
-        vip = stay.guest.vip
-        frustrated = (sentiment or "").lower() in ("frustrated", "distressed")
-
-        repeat_count = 0
-        if intent and intent != "unclassified":
-            repeat_count = self.memory.count_recent_intents(
-                stay.guest.guest_id,
-                intent,
-                within=timedelta(hours=settings.repeat_issue_window_hours),
-            )
-
-        is_repeat = repeat_count >= settings.repeat_issue_threshold
-
-        now_utc = self._now_utc()
-        is_quiet = in_quiet_hours(
-            now_utc,
-            stay.hotel_timezone,
-            settings.quiet_hours_start,
-            settings.quiet_hours_end,
-        )
-
-        upgraded: list[DepartmentAction] = []
-        for a in actions:
-            new_priority = a.priority
-            new_details = a.details
-
-            if emergency:
-                new_priority = Priority.EMERGENCY
-            elif is_repeat:
-                new_priority = self._bump(new_priority)
-                new_details = (
-                    f"{new_details} [repeat issue: guest has reported "
-                    f"'{intent}' {repeat_count + 1} times in the last "
-                    f"{settings.repeat_issue_window_hours}h]"
-                )
-            elif vip and new_priority == Priority.NORMAL:
-                new_priority = Priority.HIGH
-
-            if (
-                is_quiet
-                and not emergency
-                and a.department in _QUIET_DEFERRABLE
-                and new_priority in (Priority.LOW, Priority.NORMAL)
-            ):
-                new_priority = Priority.LOW
-                new_details = (
-                    f"{new_details} [quiet hours: defer to morning queue "
-                    f"unless guest insists]"
-                )
-
-            if a.department == Department.REVENUE and new_priority not in (
-                Priority.LOW,
-                Priority.NORMAL,
-            ):
-                new_priority = Priority.NORMAL
-                new_details = f"{new_details} [revenue priority capped at normal]"
-
-            if abusive and ABUSE_MARKER not in (new_details or ""):
-                new_details = f"{new_details} {ABUSE_MARKER}".strip()
-
-            upgraded.append(
-                a.model_copy(update={"priority": new_priority, "details": new_details})
-            )
-
-        yield from upgraded
-
-        departments_present = {a.department for a in upgraded}
-
-        # Sentiment-driven Guest Relations fan-out (Phase 2).
-        if frustrated and not emergency and Department.GUEST_RELATIONS not in departments_present:
-            yield DepartmentAction(
-                department=Department.GUEST_RELATIONS,
-                summary="Guest recovery follow-up",
-                details=(
-                    f"Guest sentiment classified as '{sentiment}'. "
-                    "Proactive recovery contact recommended."
-                ),
-                priority=self._top_priority(upgraded),
-                requires_coordination_with=[],
-            )
-            departments_present.add(Department.GUEST_RELATIONS)
-
-        max_priority = self._top_priority(upgraded)
-
-        if emergency:
-            if Department.FRONT_DESK not in departments_present:
-                yield DepartmentAction(
-                    department=Department.FRONT_DESK,
-                    summary="Emergency in guest room — check on guest",
-                    details=event.text,
-                    priority=Priority.EMERGENCY,
-                    requires_coordination_with=[],
-                )
-                departments_present.add(Department.FRONT_DESK)
-            if Department.SECURITY not in departments_present:
-                yield DepartmentAction(
-                    department=Department.SECURITY,
-                    summary="Emergency response",
-                    details=event.text,
-                    priority=Priority.EMERGENCY,
-                    requires_coordination_with=[],
-                )
-                departments_present.add(Department.SECURITY)
-            if has_access_needs and Department.ACCESSIBILITY not in departments_present:
-                yield DepartmentAction(
-                    department=Department.ACCESSIBILITY,
-                    summary="Accessibility support during emergency",
-                    details="Guest has registered accessibility needs.",
-                    priority=Priority.EMERGENCY,
-                    requires_coordination_with=[],
-                )
-
-        if abusive and Department.SECURITY not in departments_present:
-            yield DepartmentAction(
-                department=Department.SECURITY,
-                summary="Review potentially abusive guest interaction",
-                details=f"{event.text} {ABUSE_MARKER}",
-                priority=Priority.HIGH,
-                requires_coordination_with=[Department.GUEST_RELATIONS.value],
-            )
-            departments_present.add(Department.SECURITY)
-
-        if (
-            has_access_needs
-            and access_relevant
-            and not emergency
-            and max_priority in (Priority.HIGH, Priority.URGENT)
-            and Department.ACCESSIBILITY not in departments_present
-        ):
-            yield DepartmentAction(
-                department=Department.ACCESSIBILITY,
-                summary="Accessibility-aware support",
-                details="Access-relevant event for guest with registered needs.",
-                priority=max_priority,
-                requires_coordination_with=[],
-            )
-
-        if is_repeat and Department.GUEST_RELATIONS not in departments_present:
-            yield DepartmentAction(
-                department=Department.GUEST_RELATIONS,
-                summary="Repeat-issue recovery",
-                details=(
-                    f"Guest has reported '{intent}' {repeat_count + 1} times "
-                    f"in the last {settings.repeat_issue_window_hours}h."
-                ),
-                priority=self._bump(Priority.NORMAL),
-                requires_coordination_with=[],
-            )
-
-    @staticmethod
-    def _top_priority(actions: list[DepartmentAction]) -> Priority:
-        order = [
-            Priority.EMERGENCY,
-            Priority.URGENT,
-            Priority.HIGH,
-            Priority.NORMAL,
-            Priority.LOW,
-        ]
-        present = {a.priority for a in actions}
-        for p in order:
-            if p in present:
-                return p
-        return Priority.NORMAL
-
-    @staticmethod
-    def _bump(p: Priority) -> Priority:
-        bump = {
-            Priority.LOW: Priority.NORMAL,
-            Priority.NORMAL: Priority.HIGH,
-            Priority.HIGH: Priority.URGENT,
-            Priority.URGENT: Priority.URGENT,
-            Priority.EMERGENCY: Priority.EMERGENCY,
-        }
-        return bump[p]
-
-    @staticmethod
-    def _routing_summary(actions: list[DepartmentAction]) -> str:
-        depts = ", ".join(a.department.value for a in actions)
-        return f"Routing to: {depts}"
-
-    @staticmethod
-    def _pick_guest_reply(
-        pairs: list[tuple[DepartmentAction, PlanFragment]],
-    ) -> GuestReply | None:
-        any_abuse = any(ABUSE_MARKER in (a.details or "") for a, _ in pairs)
-
-        if any_abuse:
-            preferred = (Department.SECURITY, Department.GUEST_RELATIONS)
-            for dept in preferred:
-                for action, frag in pairs:
-                    if action.department == dept and frag.guest_reply:
-                        return frag.guest_reply
-
-        for _action, frag in pairs:
-            if frag.guest_reply:
-                return frag.guest_reply
-        return None
-
-    @staticmethod
-    def _now_utc() -> datetime:
-        from datetime import datetime, timezone
-
-        return datetime.now(timezone.utc)
+def _bump(priority: Priority) -> Priority:
+    """One step up, stopping below emergency."""
+    return _PRIORITY_ORDER[min(_rank(priority) + 1, _rank(Priority.URGENT))]

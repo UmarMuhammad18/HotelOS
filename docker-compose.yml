@@ -1,21 +1,35 @@
+# docker compose up --build                 website, web app and API on http://localhost:8080
+# docker compose --profile ai up --build    also starts the optional AI advisor
+#   (needs PYTHON_ADVISOR_TOKEN, 16+ characters, and PYTHON_ADVISOR_URL=http://advisor:8000/v1)
 services:
-  hotelos-api:
+  hotelos:
     build:
       context: .
       dockerfile: hotelos-api/Dockerfile
-    ports:
-      - "8080:8080"
+    ports: ["8080:8080"]
     environment:
       PORT: "8080"
-      DATABASE_FILE: "/data/hotelos.db"
-      DATABASE_SEED_DIR: "/app/Database"
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      DATABASE_FILE: /data/hotelos.db
+      DEMO_MODE: ${DEMO_MODE:-true}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to at least 32 random characters}
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:8080}
+      PYTHON_ADVISOR_URL: ${PYTHON_ADVISOR_URL:-}
+      PYTHON_ADVISOR_TOKEN: ${PYTHON_ADVISOR_TOKEN:-}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
-      OPENCLAW_API_URL: ${OPENCLAW_API_URL:-}
-      OPENCLAW_API_KEY: ${OPENCLAW_API_KEY:-}
-    volumes:
-      - hotelos-sqlite:/data
+    volumes: ["hotelos-data:/data"]
+    restart: unless-stopped
+
+  advisor:
+    profiles: [ai]
+    build: ./hotel_ai
+    environment:
+      INTERNAL_API_TOKEN: ${PYTHON_ADVISOR_TOKEN:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    restart: unless-stopped
 
 volumes:
-  hotelos-sqlite: {}
+  hotelos-data: {}

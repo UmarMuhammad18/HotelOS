@@ -1,8 +1,8 @@
 {
-  "rewrites": [
-    {
-      "source": "/((?!api/.*).*)",
-      "destination": "/index.html"
-    }
-  ]
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "cd hotelos-web && npm ci",
+  "buildCommand": "cd hotelos-web && npm run build",
+  "outputDirectory": "hotelos-web/dist",
+  "rewrites": [{ "source": "/((?!api/|assets/|shots/).*)", "destination": "/index.html" }]
 }

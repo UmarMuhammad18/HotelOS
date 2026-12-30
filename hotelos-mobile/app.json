@@ -2,19 +2,12 @@
   "expo": {
     "name": "HotelOS",
     "slug": "hotelos-mobile",
-    "version": "1.0.0",
+    "version": "3.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "hotelos",
     "userInterfaceStyle": "automatic",
-    "splash": {
-      "image": "./assets/splash.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#090b0f"
-    },
-    "assetBundlePatterns": [
-      "**/*"
-    ],
+    "backgroundColor": "#f5f4f8",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.hotelos.mobile",
@@ -23,26 +16,54 @@
       }
     },
     "android": {
+      "package": "com.hotelos.mobile",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#090b0f"
+        "foregroundImage": "./assets/adaptive-foreground.png",
+        "monochromeImage": "./assets/adaptive-monochrome.png",
+        "backgroundColor": "#6d1433"
       },
-      "package": "com.hotelos.mobile"
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "expo-router",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      "expo-web-browser",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "imageWidth": 120,
+          "backgroundColor": "#f5f4f8",
+          "dark": {
+            "image": "./assets/splash-dark.png",
+            "backgroundColor": "#17111f"
+          }
+        }
+      ],
       [
         "expo-notifications",
         {
-          "icon": "./assets/icon.png",
-          "color": "#f5a623"
+          "icon": "./assets/notification.png",
+          "color": "#6d1433",
+          "defaultChannel": "default"
         }
       ]
     ],
-    "web": {
-      "bundler": "metro",
-      "favicon": "./assets/favicon.png"
-    },
     "extra": {
+      "router": {},
       "eas": {
         "projectId": "0f419ab3-01b8-4c3b-8beb-e9b40407a550"
       }

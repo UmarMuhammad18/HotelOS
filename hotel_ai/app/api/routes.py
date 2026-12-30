@@ -1,592 +1,238 @@
-"""
-HTTP routes for the advisor service.
-
-Every advisor route returns a `Plan`. Node is responsible for executing
-the plan (broadcasting events, calling tools, sending guest replies
-over WS).
-
-Auth
-----
-Bearer token in `Authorization`, checked against `INTERNAL_API_TOKEN`,
-case-insensitively for the scheme and via `hmac.compare_digest` for
-the token itself (timing-safe).
-
-Dev mode (no token configured) skips auth.
-
-Idempotency
------------
-`/v1/events` and `/v1/emergency` accept an `Idempotency-Key` header.
-Retries within 5 minutes of the same key return the cached Plan.
-
-Rate limiting
--------------
-`/v1/events` is rate-limited per client IP. Configure with
-`RATE_LIMIT_PER_MINUTE` (0 disables).
-
-Concurrency
------------
-`build_plan` is synchronous; we dispatch it via `asyncio.to_thread` so
-the event loop is never blocked by the LLM round-trip.
-"""
+"""HTTP routes. The wire format is described in docs/CONTRACT.md."""
 
 from __future__ import annotations
 
 import asyncio
-import hmac
+import contextvars
 import time
-from typing import Optional
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
 
+from app import __version__
+from app.advice.handover import HandoverRequest, HandoverResponse, write_handover
+from app.advice.predict import PredictRequest, PredictResponse, predict
 from app.agents.orchestrator import Orchestrator
+from app.agents.replies import reply
+from app.api.auth import require_auth
 from app.api.schemas import (
     AdviseRequest,
-    AdviseResponse,
     DeepHealthResponse,
-    EmergencyAdviseRequest,
-    EmergencyAdviseResponse,
+    EmergencyRequest,
     ForgetGuestResponse,
     GuestMemoryResponse,
-    LearnPreferencesResponse,
-    MemoryDiffResponse,
-    ProactiveCheckinResponse,
-    ProactiveTask,
-    StayCompleteResponse,
-    StaySummaryResponse,
-    TaskStatusAdviseRequest,
-    TaskStatusAdviseResponse,
+    HealthResponse,
+    PlanResponse,
+    TaskStatusRequest,
     UpsertGuestRequest,
-    WebhookTestResponse,
 )
 from app.config import get_settings
-from app.llm.client import LLMClient
-from app.memory.guest_memory import GuestMemory
-from app.memory.outcome_store import OutcomeStore
-from app.models import (
-    AgentEvent,
-    AgentEventType,
-    EventChannel,
-    GuestReply,
-    HotelEvent,
-    Plan,
-)
-from app.models.outcome import OutcomeStatus
-from app.services.metrics import (
-    compute_period_metrics,
-    default_period,
-    render_digest,
-)
-from app.services.outcome_recorder import OutcomeRecorder
+from app.llm.deadline import Deadline
+from app.models import AgentEvent, AgentEventType, EventChannel, HotelEvent, Plan
+from app.safety import looks_like_emergency
 from app.utils.idempotency import IdempotencyCache
 from app.utils.rate_limit import RateLimiter
+from app.utils.tracing import get_trace_id
 
-router = APIRouter(prefix="/v1")
+public_router = APIRouter(prefix="/v1")
+# Every route added to this router needs the token.
+router = APIRouter(prefix="/v1", dependencies=[Depends(require_auth)])
 
-# Process-local caches/limiters. For multi-replica deploys, swap to Redis.
-_idempotency_cache = IdempotencyCache(ttl_seconds=300)
-_rate_limiter = RateLimiter(max_per_minute=get_settings().rate_limit_per_minute)
+_MIN_BUDGET_MS, _MAX_BUDGET_MS = 200, 30_000
 
-
-# --- auth ---------------------------------------------------------------------
-
-def require_auth(authorization: str = Header(default="")) -> None:
-    """Validate `Authorization: Bearer <token>` against INTERNAL_API_TOKEN.
-
-    - Case-insensitive scheme check.
-    - Timing-safe token comparison via `hmac.compare_digest`.
-    - When INTERNAL_API_TOKEN is empty (dev mode), auth is bypassed.
-    """
-    expected = get_settings().internal_api_token
-    if not expected:
-        return
-    scheme, _, token = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not hmac.compare_digest(
-        token.strip(), expected
-    ):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid token")
+# Requests that wait for a model run here. Emergencies use the default executor,
+# so they never queue behind a slow provider.
+_waiting = ThreadPoolExecutor(max_workers=64, thread_name_prefix="advise")
 
 
-# --- DI hooks (overridden in main.py) -----------------------------------------
+class Services:
+    """What the routes need, created once per app."""
 
-def get_orchestrator() -> Orchestrator:  # pragma: no cover
-    raise RuntimeError("Orchestrator dependency not wired")
-
-
-def get_memory() -> GuestMemory:  # pragma: no cover
-    raise RuntimeError("GuestMemory dependency not wired")
-
-
-def get_llm() -> LLMClient:  # pragma: no cover
-    raise RuntimeError("LLM dependency not wired")
+    def __init__(self, orchestrator: Orchestrator, rate_limit_per_minute: int) -> None:
+        self.orchestrator = orchestrator
+        self.idempotency: IdempotencyCache[Plan] = IdempotencyCache()
+        self.limiter = RateLimiter(rate_limit_per_minute)
 
 
-def get_outcome_store() -> OutcomeStore:  # pragma: no cover
-    raise RuntimeError("OutcomeStore dependency not wired")
+def get_services(request: Request) -> Services:
+    services: Services = request.app.state.services
+    return services
 
 
-def get_outcome_recorder() -> OutcomeRecorder:  # pragma: no cover
-    raise RuntimeError("OutcomeRecorder dependency not wired")
+def get_deadline(
+    x_advisor_budget_ms: Annotated[
+        str | None,
+        Header(description="Milliseconds the caller will wait. 200 to 30000."),
+    ] = None,
+) -> Deadline:
+    """Start the clock. A malformed value means the default, not an error."""
+    milliseconds = get_settings().advisor_budget_ms
+    if x_advisor_budget_ms and x_advisor_budget_ms.strip().isdecimal():
+        milliseconds = min(max(int(x_advisor_budget_ms), _MIN_BUDGET_MS), _MAX_BUDGET_MS)
+    return Deadline(milliseconds / 1000)
 
 
-# --- helpers ------------------------------------------------------------------
-
-async def _run_with_idempotency(
-    key: Optional[str],
-    builder,
-) -> Plan:
-    """Cache wrapper. `builder` runs in a thread so the event loop stays free."""
-    if key:
-        cached = _idempotency_cache.get(key)
-        if cached is not None:
-            return cached
-    plan = await asyncio.to_thread(builder)
-    if key:
-        _idempotency_cache.put(key, plan)
-    return plan
+ServicesDep = Annotated[Services, Depends(get_services)]
+DeadlineDep = Annotated[Deadline, Depends(get_deadline)]
+IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)]
 
 
-def _client_ip(request: Request) -> str:
-    """Best-effort client IP for rate limiting.
-
-    Honours the standard X-Forwarded-For chain (uses the *first* entry
-    which by convention is the original client). Falls back to
-    `request.client.host`. Never returns empty — returns "unknown" so
-    every request hits the limiter under SOME bucket.
-    """
-    fwd = request.headers.get("x-forwarded-for", "").strip()
-    if fwd:
-        first = fwd.split(",")[0].strip()
-        if first:
-            return first
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+def limit_rate(request: Request, services: ServicesDep) -> None:
+    # The peer address, not X-Forwarded-For: the caller could set that to anything.
+    host = request.client.host if request.client else "unknown"
+    if not services.limiter.check(host):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="rate limit exceeded",
+            headers={"Retry-After": "60"},
+        )
 
 
-# --- routes -------------------------------------------------------------------
-
-@router.get("/health")
-def health() -> JSONResponse:
-    """Cheap liveness check — does NOT touch the LLM."""
-    return JSONResponse({"status": "ok", "ts": int(time.time())})
+async def _in_thread[T](pool: ThreadPoolExecutor | None, call: Callable[[], T]) -> T:
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(pool, context.run, call)
 
 
-@router.get(
-    "/health/deep",
-    response_model=DeepHealthResponse,
-    dependencies=[Depends(require_auth)],
-)
-async def health_deep(llm: LLMClient = Depends(get_llm)) -> DeepHealthResponse:
-    """Deep healthcheck — actually pings the LLM provider.
+async def _plan_once(
+    services: Services,
+    route: str,
+    key: str | None,
+    pool: ThreadPoolExecutor | None,
+    build: Callable[[], Plan],
+) -> PlanResponse:
+    async def run() -> Plan:
+        return await _in_thread(pool, build)
 
-    Use this for load-balancer probes that should fail over when the
-    LLM is unreachable. Auth-required because pinging the provider
-    costs us money.
-    """
-    reachable = await asyncio.to_thread(llm.ping)
+    if not key:
+        return PlanResponse(plan=await run())
+    return PlanResponse(plan=await services.idempotency.get_or_run(f"{route}:{key}", run))
+
+
+@public_router.get("/health")
+def health() -> HealthResponse:
+    """Liveness. Does not call the model provider."""
+    return HealthResponse(version=__version__, ts=int(time.time()))
+
+
+@router.get("/health/deep")
+def health_deep(services: ServicesDep) -> DeepHealthResponse:
+    """Send the provider a tiny prompt. Costs a model call, so do not poll it."""
+    llm = services.orchestrator.llm
+    reachable = llm is not None and llm.ping()
     return DeepHealthResponse(
-        status="ok" if reachable else "degraded",
-        llm_reachable=bool(reachable),
+        status="degraded" if llm is not None and not reachable else "ok",
+        mode="rules" if llm is None else "model",
+        llm_reachable=reachable,
         timestamp=int(time.time()),
     )
 
 
-@router.post(
-    "/events",
-    response_model=AdviseResponse,
-    dependencies=[Depends(require_auth)],
-)
+@router.post("/events", dependencies=[Depends(limit_rate)])
 async def advise_event(
     body: AdviseRequest,
-    request: Request,
-    orch: Orchestrator = Depends(get_orchestrator),
-    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-) -> AdviseResponse:
-    """Main advisor entry — Python returns a Plan, Node executes it.
-
-    Send the same `Idempotency-Key` for safe retries; we'll return
-    the original Plan instead of re-classifying.
-    """
-    # Rate limit per IP. Skipped when limiter is disabled (max_per_minute=0).
-    if _rate_limiter.enabled:
-        ip = _client_ip(request)
-        if not _rate_limiter.check(ip):
-            raise HTTPException(
-                status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="rate limit exceeded",
-            )
-
-    plan = await _run_with_idempotency(
+    services: ServicesDep,
+    deadline: DeadlineDep,
+    idempotency_key: IdempotencyKey = None,
+) -> PlanResponse:
+    """Classify a message and return the plan for hotelos-api to carry out."""
+    return await _plan_once(
+        services,
+        "events",
         idempotency_key,
-        lambda: orch.build_plan(body.event, body.stay),
+        None if looks_like_emergency(body.event.text) else _waiting,
+        lambda: services.orchestrator.build_plan(body.event, body.stay, deadline),
     )
-    return AdviseResponse(plan=plan)
 
 
-@router.post(
-    "/tasks/status",
-    response_model=TaskStatusAdviseResponse,
-    dependencies=[Depends(require_auth)],
-)
-def advise_task_status(
-    body: TaskStatusAdviseRequest,
-    recorder: OutcomeRecorder = Depends(get_outcome_recorder),
-) -> TaskStatusAdviseResponse:
-    """Pure templating — no LLM, no async needed.
-
-    Also writes an outcome-telemetry status transition so we can later
-    compute end-to-end resolution times. Telemetry failure does NOT
-    block the response — the recorder swallows its own errors.
-    """
-    lang = body.stay.guest.language
-    events: list[AgentEvent] = []
-    guest_reply = None
-    outcome_status: OutcomeStatus | None = None
-
-    if body.status == "in_progress":
-        outcome_status = OutcomeStatus.IN_PROGRESS
-        events.append(AgentEvent(
-            agent="Orchestrator",
-            type=AgentEventType.EXECUTION,
-            message=f"Staff en route for task {body.task_id}",
-            room=body.stay.room_number,
-        ))
-        guest_reply = GuestReply(
-            message="A team member is on the way to your room.",
-            locale=lang,
-        )
-    elif body.status == "completed":
-        outcome_status = OutcomeStatus.COMPLETED
-        events.append(AgentEvent(
-            agent="Orchestrator",
-            type=AgentEventType.SUCCESS,
-            message=f"Task {body.task_id} complete",
-            room=body.stay.room_number,
-        ))
-        guest_reply = GuestReply(
-            message="Your request is complete. Is there anything else we can help with?",
-            locale=lang,
-        )
-    elif body.status == "cancelled":
-        outcome_status = OutcomeStatus.CANCELLED
-        events.append(AgentEvent(
-            agent="Orchestrator",
-            type=AgentEventType.ALERT,
-            message=f"Task {body.task_id} cancelled",
-            room=body.stay.room_number,
-        ))
-        guest_reply = GuestReply(
-            message="Your request has been cancelled. Let us know if there's anything else.",
-            locale=lang,
-        )
-
-    # Heuristic: if staff annotated the status update with note containing
-    # "no followup" or "ai resolved", flag the outcome record accordingly.
-    # Customers can build smarter signals later (e.g. an explicit field in
-    # their staff app), but this gives us non-zero data on day 1.
-    needed_followup: bool | None = None
-    if outcome_status == OutcomeStatus.COMPLETED and body.note:
-        note_lc = body.note.lower()
-        if "no followup" in note_lc or "no follow-up" in note_lc \
-                or "ai resolved" in note_lc:
-            needed_followup = False
-
-    if outcome_status is not None:
-        recorder.record_status(
-            task_id=body.task_id,
-            new_status=outcome_status,
-            needed_followup=needed_followup,
-        )
-
-    plan = Plan(
-        intent="task_status_change",
-        events=events,
-        guest_reply=guest_reply,
-    )
-    return TaskStatusAdviseResponse(plan=plan)
-
-
-@router.post(
-    "/emergency",
-    response_model=EmergencyAdviseResponse,
-    dependencies=[Depends(require_auth)],
-)
+@router.post("/emergency")
 async def advise_emergency(
-    body: EmergencyAdviseRequest,
-    orch: Orchestrator = Depends(get_orchestrator),
-    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-) -> EmergencyAdviseResponse:
-    """Hard emergency entry. Bypasses LLM classification.
-
-    Idempotency matters MORE here — we don't want a flaky retry to
-    dispatch security to the same room twice.
-    """
-    synthetic = HotelEvent(
+    body: EmergencyRequest, services: ServicesDep, idempotency_key: IdempotencyKey = None
+) -> PlanResponse:
+    """Panic button or sensor. Never calls a model and is never rate limited."""
+    event = HotelEvent(
         channel=EventChannel.SENSOR,
         reservation_id=body.stay.reservation_id,
         room_number=body.stay.room_number,
         guest_id=body.stay.guest.guest_id,
-        text=f"EMERGENCY via {body.source}: {body.details}",
+        text=f"{body.source}: {body.details}" if body.details else body.source,
     )
-    plan = await _run_with_idempotency(
+    return await _plan_once(
+        services,
+        "emergency",
         idempotency_key,
-        lambda: orch.build_plan(synthetic, body.stay),
+        None,
+        lambda: services.orchestrator.build_emergency_plan(event, body.stay),
     )
-    return EmergencyAdviseResponse(plan=plan)
 
 
-# --- guest memory CRUD --------------------------------------------------------
+_STATUS_EVENTS = {
+    "in_progress": (AgentEventType.EXECUTION, "Work started on task {id}"),
+    "completed": (AgentEventType.SUCCESS, "Task {id} complete"),
+    "cancelled": (AgentEventType.ALERT, "Task {id} cancelled"),
+}
 
 
-@router.get(
-    "/guests/{guest_id}/memory",
-    response_model=GuestMemoryResponse,
-    dependencies=[Depends(require_auth)],
-)
-def get_guest_memory(
-    guest_id: str,
-    memory: GuestMemory = Depends(get_memory),
-) -> GuestMemoryResponse:
-    return GuestMemoryResponse(profile=memory.get_profile(guest_id))
+@router.post("/tasks/status")
+def advise_task_status(body: TaskStatusRequest) -> PlanResponse:
+    """Return the feed event and guest message for a status change."""
+    plan = Plan(intent="task_status_change", trace_id=get_trace_id() or None)
+    if body.status in _STATUS_EVENTS:
+        kind, message = _STATUS_EVENTS[body.status]
+        plan.events = [
+            AgentEvent(
+                agent="Orchestrator",
+                type=kind,
+                message=message.format(id=body.task_id),
+                room=body.stay.room_number,
+            )
+        ]
+        plan.guest_reply = reply(body.status, body.stay.guest.language)
+    return PlanResponse(plan=plan)
 
 
-@router.post(
-    "/guests",
-    response_model=GuestMemoryResponse,
-    dependencies=[Depends(require_auth)],
-)
-def upsert_guest(
-    body: UpsertGuestRequest,
-    memory: GuestMemory = Depends(get_memory),
-) -> GuestMemoryResponse:
-    saved = memory.upsert_from_reservation(body.profile)
-    return GuestMemoryResponse(profile=saved)
+@router.post("/handover", dependencies=[Depends(limit_rate)])
+async def handover(
+    body: HandoverRequest, services: ServicesDep, deadline: DeadlineDep
+) -> HandoverResponse:
+    """Write a shift handover note from structured facts."""
+    llm = services.orchestrator.llm
+    return await _in_thread(_waiting, lambda: write_handover(body, llm, deadline))
 
 
-@router.delete(
-    "/guests/{guest_id}",
-    response_model=ForgetGuestResponse,
-    dependencies=[Depends(require_auth)],
-)
+@router.post("/predict", dependencies=[Depends(limit_rate)])
+async def predict_needs(
+    body: PredictRequest, services: ServicesDep, deadline: DeadlineDep
+) -> PredictResponse:
+    """Propose things a returning guest may want. A person decides on each one."""
+    llm = services.orchestrator.llm
+    return await _in_thread(_waiting, lambda: predict(body, llm, deadline))
+
+
+@router.post("/guests")
+def upsert_guest(body: UpsertGuestRequest, services: ServicesDep) -> GuestMemoryResponse:
+    return GuestMemoryResponse(
+        profile=services.orchestrator.memory.upsert_from_reservation(body.profile)
+    )
+
+
+@router.get("/guests/{guest_id}/memory")
+def get_guest_memory(guest_id: str, services: ServicesDep) -> GuestMemoryResponse:
+    return GuestMemoryResponse(profile=services.orchestrator.memory.get_profile(guest_id))
+
+
+@router.delete("/guests/{guest_id}")
 def forget_guest(
     guest_id: str,
-    confirm: bool = Query(False, description="Must be true to actually delete"),
-    memory: GuestMemory = Depends(get_memory),
+    services: ServicesDep,
+    confirm: Annotated[bool, Query(description="Must be true.")] = False,
 ) -> ForgetGuestResponse:
-    """GDPR right-to-erasure.
-
-    Requires `?confirm=true` so a stray DELETE doesn't wipe data. The
-    backend / dashboard should always pass it explicitly after a human
-    confirms the request.
-    """
+    """Erase what is remembered about a guest."""
     if not confirm:
         raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="Pass ?confirm=true to acknowledge this is a permanent deletion.",
+            status.HTTP_400_BAD_REQUEST, detail="Pass confirm=true to erase this guest's data."
         )
-    deleted = memory.forget(guest_id)
-    return ForgetGuestResponse(guest_id=guest_id, deleted=deleted)
-
-
-# --- stay summary -------------------------------------------------------------
-
-
-@router.get(
-    "/stays/{reservation_id}/summary",
-    response_model=StaySummaryResponse,
-    dependencies=[Depends(require_auth)],
-)
-def stay_summary(
-    reservation_id: str,
-    guest_id: str = Query(..., description="Guest whose memory we summarise"),
-    memory: GuestMemory = Depends(get_memory),
-) -> StaySummaryResponse:
-    """One-paragraph deterministic summary of what we know about the guest.
-
-    Useful for the next visit's prep. We keep it deterministic (no
-    LLM) so calling this is cheap and the answer is reproducible.
-    `reservation_id` is in the path for routing semantics; the actual
-    profile lookup is by `guest_id`.
-    """
-    summary = memory.stay_summary(guest_id)
-    return StaySummaryResponse(guest_id=guest_id, summary=summary)
-
-
-# --- webhooks -----------------------------------------------------------------
-
-
-@router.post(
-    "/webhooks/test",
-    response_model=WebhookTestResponse,
-    dependencies=[Depends(require_auth)],
-)
-def webhook_test(
-    payload: dict | None = None,
-) -> WebhookTestResponse:
-    """Round-trip test endpoint for Node→Python connectivity & auth.
-
-    Send any JSON body; we echo back the value of payload["echo"] (or
-    a default) so Node can confirm:
-      1. The URL is reachable.
-      2. The auth token is correct.
-      3. JSON round-trips intact.
-    """
-    if not isinstance(payload, dict):
-        payload = {}
-    echo = str(payload.get("echo", "pong"))
-    return WebhookTestResponse(received=True, echo=echo)
-
-
-# --- Phase 3: memory learning -------------------------------------------------
-
-
-@router.get(
-    "/guests/{guest_id}/memory/diff",
-    response_model=MemoryDiffResponse,
-    dependencies=[Depends(require_auth)],
-)
-def guest_memory_diff(
-    guest_id: str,
-    memory: GuestMemory = Depends(get_memory),
-) -> MemoryDiffResponse:
-    """Preview preferences that learning would materialise (read-only).
-
-    Frontend can render "we remembered: extra towels, quiet room" without
-    writing to the profile. Call POST .../learn to persist.
-    """
-    learned = memory.memory_diff(guest_id)
-    if not learned:
-        msg = "Nothing new to learn from current history."
-    else:
-        keys = ", ".join(sorted(learned.keys()))
-        msg = f"We can remember: {keys}."
-    return MemoryDiffResponse(guest_id=guest_id, learned=learned, message=msg)
-
-
-@router.post(
-    "/guests/{guest_id}/memory/learn",
-    response_model=LearnPreferencesResponse,
-    dependencies=[Depends(require_auth)],
-)
-def learn_guest_preferences(
-    guest_id: str,
-    memory: GuestMemory = Depends(get_memory),
-) -> LearnPreferencesResponse:
-    """Run preference learning and persist new keys onto the profile.
-
-    Safe to call from a nightly cron or after checkout. Idempotent —
-    a second call with no new history returns an empty `learned` dict.
-    """
-    learned = memory.learn_preferences(guest_id)
-    profile = memory.get_profile(guest_id)
-    return LearnPreferencesResponse(
-        guest_id=guest_id,
-        learned=learned,
-        profile=profile,
+    return ForgetGuestResponse(
+        guest_id=guest_id, deleted=services.orchestrator.memory.forget(guest_id)
     )
-
-
-@router.get(
-    "/guests/{guest_id}/proactive-checkin",
-    response_model=ProactiveCheckinResponse,
-    dependencies=[Depends(require_auth)],
-)
-def proactive_checkin(
-    guest_id: str,
-    memory: GuestMemory = Depends(get_memory),
-) -> ProactiveCheckinResponse:
-    """Suggest pre-arrival tasks from known preferences.
-
-    Backend / staff dashboard can turn these into real tasks at check-in.
-    Does not create tasks itself.
-    """
-    raw = memory.proactive_checkin_tasks(guest_id)
-    tasks = [ProactiveTask(**t) for t in raw]
-    return ProactiveCheckinResponse(guest_id=guest_id, tasks=tasks)
-
-
-@router.post(
-    "/guests/{guest_id}/stay-complete",
-    response_model=StayCompleteResponse,
-    dependencies=[Depends(require_auth)],
-)
-def stay_complete(
-    guest_id: str,
-    memory: GuestMemory = Depends(get_memory),
-) -> StayCompleteResponse:
-    """Checkout hook: learn preferences, return final stay summary.
-
-    Wire from PMS checkout / Node webhook. Learning runs before the
-    summary so newly materialised prefs appear in the text.
-    """
-    # Capture diff before write so the response can show what was learned.
-    pending = memory.memory_diff(guest_id)
-    summary = memory.complete_stay(guest_id)
-    return StayCompleteResponse(
-        guest_id=guest_id,
-        summary=summary,
-        learned=pending,
-    )
-
-
-# --- metrics -----------------------------------------------------------------
-
-
-@router.get(
-    "/metrics/period",
-    dependencies=[Depends(require_auth)],
-)
-def metrics_period(
-    days: int = Query(7, ge=1, le=365, description="Rolling window size"),
-    property_id: str | None = Query(
-        None,
-        description="Filter to one property. None = all properties.",
-    ),
-    store: OutcomeStore = Depends(get_outcome_store),
-) -> dict:
-    """Aggregate operational metrics for a rolling N-day window ending now.
-
-    The default 7-day window is the GM's natural reporting cadence.
-    Bound at 365 days because we don't expect (and don't optimise for)
-    multi-year scans on the JSON store; production deployments should
-    use Postgres before that becomes relevant.
-
-    Returns a deterministic JSON dump with totals, latency stats per
-    department, safety counts, and a transparent staff-time-saved
-    estimate. Every assumption used in the estimate is surfaced in the
-    response so it can be audited or recalibrated by the customer.
-    """
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc)
-    start, end = default_period(now, days=days)
-    records = store.list_in_range(start, end, property_id=property_id)
-    metrics = compute_period_metrics(records, start, end, property_id)
-    return metrics.to_dict()
-
-
-@router.get(
-    "/metrics/digest",
-    dependencies=[Depends(require_auth)],
-)
-def metrics_digest(
-    days: int = Query(7, ge=1, le=365),
-    property_id: str | None = Query(None),
-    store: OutcomeStore = Depends(get_outcome_store),
-) -> dict:
-    """Human-readable rendering of the same period metrics.
-
-    Designed to be wired straight into a weekly email — call it from a
-    cron job, take the `digest` field, send it. The `metrics` field is
-    the full structured response for anyone who wants to render a
-    chart instead of (or in addition to) the prose digest.
-    """
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc)
-    start, end = default_period(now, days=days)
-    records = store.list_in_range(start, end, property_id=property_id)
-    metrics = compute_period_metrics(records, start, end, property_id)
-    return {
-        "digest": render_digest(metrics),
-        "metrics": metrics.to_dict(),
-    }

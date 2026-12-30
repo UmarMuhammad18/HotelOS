@@ -1,52 +1,66 @@
-# Hotel AI Layer
+# hotel_ai
 
-The AI intelligence layer for HotelOS. This service is owned by the AI team and is
-consumed over HTTP by the frontend (guest app, staff app) and the general backend.
+An optional service that `hotelos-api` can ask for advice. It reads a guest's
+message and returns a plan: which departments should act, how soon, and what to
+tell the guest. It also writes shift handover notes and proposes things a
+returning guest may want.
 
-It is responsible for:
+HotelOS works without it. If this service is off, slow or wrong, the API uses
+its own rules.
 
-- Understanding guest intent (chat / app requests / voice transcripts).
-- Routing work automatically to the correct department.
-- Maintaining guest memory across stays.
-- Handling emergencies and accessibility-aware prioritisation.
-- Emitting notifications back to guests and staff.
-
-This repo does **not** own: authentication, payments, PMS integration internals,
-or the staff/guest UIs. It exposes an HTTP + event contract that those systems
-call.
-
-## Quickstart
+## Run it
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate          # or .venv\Scripts\activate on Windows
-pip install -r requirements.txt
-cp .env.example .env               # fill in ANTHROPIC_API_KEY etc.
-uvicorn app.main:app --reload
+cd hotel_ai
+python3.12 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env
+uvicorn app.main:app --port 9000
 ```
 
-Then open http://localhost:8000/docs for the interactive API.
+Open http://localhost:9000/docs to try the endpoints. The docs page exists only
+when `ENVIRONMENT` is `development` or `test`.
 
-## Layout
+To connect the API, set these in `hotelos-api`:
 
 ```
-hotel_ai/
-├── app/
-│   ├── main.py                # FastAPI entrypoint
-│   ├── config.py              # Settings via pydantic-settings
-│   ├── api/                   # HTTP contract (routes + schemas)
-│   ├── agents/                # Orchestrator + department agents
-│   ├── models/                # Domain models (Pydantic)
-│   ├── memory/                # Guest memory store + repository
-│   ├── llm/                   # LLM client wrapper
-│   ├── services/              # Cross-cutting: notifications, task bus
-│   └── utils/                 # Logging, helpers
-├── tests/
-├── docs/
-│   ├── ARCHITECTURE.md
-│   ├── API.md
-│   └── ROADMAP.md
-└── requirements.txt
+PYTHON_ADVISOR_URL=http://localhost:9000
+PYTHON_ADVISOR_TOKEN=<the same value as INTERNAL_API_TOKEN here>
 ```
 
-See `docs/ARCHITECTURE.md` for the full design.
+## Outside development
+
+`INTERNAL_API_TOKEN` is required and must be at least 16 characters. The
+service refuses to start without it. It treats every `ENVIRONMENT` other than
+`development` and `test` as production, including an unset one.
+
+Run one worker. Guest memory, rate limits and idempotency keys live in the
+process.
+
+## Models
+
+No key is needed. Without one the service answers from keyword rules. With one,
+the model handles messages the rules would not understand.
+
+| Provider | Key | Default model |
+|---|---|---|
+| Groq | `GROQ_API_KEY` | `openai/gpt-oss-20b` |
+| Gemini | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` |
+| Anthropic | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` |
+
+`LLM_PROVIDER` picks one when several keys are set. `LLM_MODEL` replaces the
+default. Set `LLM_PROVIDER=fake` to use rules only.
+
+All settings are in `.env.example`.
+
+## Checks
+
+```bash
+ruff check . && ruff format --check . && mypy && pytest
+python -m scripts.run_evals --rules   # fixtures against the rules
+python -m scripts.run_evals           # fixtures against the configured model
+```
+
+- [docs/CONTRACT.md](docs/CONTRACT.md): endpoints and wire format
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how decisions are made, and what data goes where
+- [evals/README.md](evals/README.md): adding a fixture

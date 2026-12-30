@@ -1,15 +1,4 @@
-"""
-Tests for RetryingLLMClient — content-level retry on classify_json.
-
-Covers:
-- Succeeds on first try (no retry)
-- Retries on JSONDecodeError and returns the next good result
-- Retries on missing/empty `actions` and returns the next good result
-- Bubbles up after exhausting retries
-- Does NOT retry on attempts=1
-- Does NOT wrap reply_text (passthrough)
-- Does NOT retry on non-content exceptions (e.g. RuntimeError)
-"""
+"""RetryingLLMClient asks again only when the answer was unusable."""
 
 from __future__ import annotations
 
@@ -203,3 +192,13 @@ def test_backoff_must_be_non_negative():
     inner = _StubLLM()
     with pytest.raises(ValueError, match="backoff"):
         RetryingLLMClient(inner, backoff_seconds=-1.0)
+
+
+def test_no_retry_when_time_is_nearly_up():
+    from app.llm.deadline import Deadline, call_within
+
+    inner = _StubLLM(classify_responses=[ValueError("junk"), {"actions": [{}]}])
+    llm = RetryingLLMClient(inner, attempts=3, backoff_seconds=0)
+    with pytest.raises(ValueError, match="junk"):
+        call_within(Deadline(0.6), lambda: llm.classify_json(system="s", user="u"))
+    assert inner.classify_calls == 1
