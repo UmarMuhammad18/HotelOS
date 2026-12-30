@@ -1,203 +1,53 @@
-# HotelOS — Multi-Agent Hotel Operations AI
+# HotelOS
 
-<div align="center">
+One system for guest requests, housekeeping, maintenance and management, built for hotel groups. A guest's message becomes a task for the right team, staff see it live, the guest hears back, and managers see how every property is keeping up.
 
-**The hotel AI that proves its ROI.**
+It sits beside the property management system a hotel already has. It does not replace it.
 
-[![CI](https://github.com/UmarMuhammad18/HotelOS/actions/workflows/ci.yml/badge.svg)](https://github.com/UmarMuhammad18/HotelOS/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.12-3178c6?style=flat-square)](https://python.org)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?style=flat-square)](https://fastapi.tiangolo.com)
-[![License](https://img.shields.io/badge/license-MIT-e8a020?style=flat-square)](LICENSE)
+## Try it
 
-[**Live Demo →**](https://hotel-os-blond.vercel.app) · [API Docs](https://hotel-os-blond.vercel.app/docs)
+Needs Node 22.13 or later.
 
-</div>
+```bash
+(cd hotelos-web && npm ci && npm run build)
+cd hotelos-api && npm ci
+DEMO_MODE=true JWT_SECRET=$(openssl rand -base64 48) npm start
+```
 
----
+Open http://localhost:8080 and choose **Try the live demo**. The data belongs to Aldermoor Hotels, a made-up group of three.
 
-## Live demo
-
-<p align="center">
-  <a href="https://hotel-os-blond.vercel.app">
-    <img src="https://iad.microlink.io/Ci32NujhUJrM-NMrQXMgUkVSMnJHet-O9qv85HZcO1S94Zu0ZzbByBtsuiNJjdCC75HxtRwYBbYBTXJDE2ggCw.png" alt="HotelOS live demo — landing page" width="900" />
-  </a>
-</p>
-
-**Open the product:** [https://hotel-os-blond.vercel.app](https://hotel-os-blond.vercel.app)
-
-### Walkthrough
-
-1. **Landing** — Full-bleed resort hero with *Enter The Cockpit* CTA.
-2. **Login modal** — Toggle **Guest Login** vs **Staff / Admin**.
-3. **Guest path** — Booking confirmation + last name (demo: `BK-1000` / `Harrington`).
-4. **Staff path** — Email + password (demo accounts below).
-5. **Cockpit** — Staff/admin surface for operations; guest surface for in-stay requests.
-
-### Demo credentials
-
-| Role | Credentials |
-|------|-------------|
-| Guest | Booking `BK-1000` / Lastname `Harrington` |
-| Staff | `demo@hotelos.app` / `demo123` |
-| Admin | `admin@hotelos.app` / `admin123` |
-
-> Tip: use an Incognito window if a previous session is stuck on the login modal.
-
----
-
-## What is HotelOS?
-
-HotelOS is a production-grade multi-agent AI that handles hotel operations end-to-end — routing guest requests to the right department, escalating emergencies without LLM involvement, detecting repeat issues before they become complaints, and measuring its own impact so a GM can prove ROI on Monday morning.
-
-**Most hotel AIs are a chatbot wrapper around GPT.** HotelOS is an orchestration layer with deterministic safety guarantees, institutional memory, multilingual support, and an outcome telemetry system that tracks every task lifecycle with four timestamps.
-
----
-
-## The Problem We Solve
-
-| Without HotelOS | With HotelOS |
+| Demo role | Sign in with |
 |---|---|
-| Guest requests routed manually | Classified and routed in <200ms |
-| Same complaint handled fresh each shift | Repeat-issue detection escalates automatically |
-| Emergency response depends on staff being awake | Deterministic safety net fires regardless of LLM |
-| "Our AI helped" (no proof) | `/v1/metrics/digest` — auditable weekly report |
-| One language supported | Multilingual replies, single LLM pass |
+| Group administrator | `admin@hotelos.app` / `admin123` |
+| Hotel manager | `manager@hotelos.app` / `manager123` |
+| Housekeeper | `demo@hotelos.app` / `staff123` |
+| Guest | booking `BK-1000`, last name `Harrington` |
 
----
+These accounts exist only when `DEMO_MODE=true`. Or use Docker: `JWT_SECRET=$(openssl rand -base64 48) docker compose up --build`.
 
-## Architecture
+## What is here
 
-```
-Guest Channels                    Orchestrator                    Department Agents
-─────────────                     ────────────                    ─────────────────
-💬 Chat        ─┐                 ┌─────────────────────┐        🛏  Front Desk
-📱 Mobile App  ─┤                 │  1. LLM classify     │        🧹  Housekeeping
-🔔 IoT Sensor  ─┼─→  HotelEvent →│  2. Policy rules     │→ →    🔧  Maintenance
-📞 Voice       ─┤                 │  3. Fan-out          │        🍽  Food & Beverage
-🌐 Web Portal  ─┘                 │  4. Memory update    │        🎯  Concierge
-                                  │  5. Outcome record   │        🛡  Security
-                                  └─────────────────────┘        ♿  Accessibility
-                                                                  🛁  Spa
-                                         ↓                       📅  Reservations
-                                  ┌─────────────┐                💰  Revenue
-                                  │ OutcomeStore│                ❤️  Guest Relations
-                                  │ (telemetry) │
-                                  └─────────────┘
-                                         ↓
-                                  GET /v1/metrics/digest
-                                  → Weekly GM report
-```
+| Folder | What it is |
+|---|---|
+| [`hotelos-web`](hotelos-web) | The website, the staff and management web app, and the guest portal (React, TypeScript, Vite) |
+| [`hotelos-mobile`](hotelos-mobile) | iOS and Android app for staff and guests (Expo, React Native) |
+| [`hotelos-api`](hotelos-api) | API, live updates, reports, demo data; also serves the web app (Node, SQLite) |
+| [`hotel_ai`](hotel_ai) | Optional AI advisor (Python, FastAPI). HotelOS runs fully without it. |
+| [`docs`](docs) | [Contract](docs/CONTRACT.md), [deployment](docs/DEPLOY.md), [demo walkthrough](docs/DEMO_WALKTHROUGH.md) |
 
----
+## How it behaves
 
-## Features
+- **People decide.** Routing a guest message to a team is automatic. Suggestions, rate changes and review replies wait for a person.
+- **Emergencies do not depend on AI.** Fixed rules look for fire, smoke, medical and security reports, create the task and alert people first.
+- **Hotels are kept apart.** Staff see only the properties they are assigned to, guests see only their own stay, and sensitive actions are logged.
+- **Numbers come from records.** Reports are calculated from stored tasks, stays and folios, and estimates show their method.
 
-### 🧠 Intelligent Multi-Agent Routing
-11 department agents + Laundry/Valet piggyback. Each agent produces a `PlanFragment` with events, tool calls, and a localized guest reply. The orchestrator merges them into a single `Plan` for the backend to execute.
+## Not included yet
 
-### 🔒 Deterministic Safety (LLM-Independent)
-Safety doesn't depend on the model. Three deterministic layers run before any LLM output reaches production:
+Direct connectors to specific property management systems (CSV import and an API are included), single sign-on, two-step sign-in, security certifications, and app store listings.
 
-- **Emergency keywords** — 15+ patterns including `overdosing`, `stuck in the elevator`, `flooding`, `anaphylactic`. Fires security + front desk regardless of LLM classification.
-- **Abuse handling** — Conservative regex catches direct threats. Routes to Security with a calm de-escalation reply (not an LLM-generated one).
-- **Accessibility fan-out** — Wheelchair users and registered-disability guests always get an accessibility-trained responder, even outside emergencies.
+## Develop
 
-### 🔁 Repeat-Issue Detection
-Every intent is intent-tagged and timestamped in guest memory. When the same intent appears N times in a configurable window (default: 2× in 24h), priority bumps one level and Guest Relations is looped in automatically.
+Run `npm run dev` in `hotelos-api` and in `hotelos-web`; Vite passes API calls through. Each package has its own `npm test` (`pytest` in `hotel_ai`), and CI runs them all.
 
-### 🌙 Quiet Hours Awareness
-Between 22:00–07:00 (hotel-local timezone), routine requests from deferrable departments (Housekeeping, Laundry, Spa, Revenue) are demoted to LOW priority. Emergencies and maintenance always bypass.
-
-### 🌍 Multilingual Replies
-Translation happens once, at the agent layer. Single LLM call per non-English guest. Falls back to English if translation fails.
-
-### 📊 Outcome Telemetry (the ROI proof)
-Every task gets an `OutcomeRecord` with four lifecycle timestamps. The metrics layer aggregates median/p95 resolution times, emergency latency, repeat-issue catches, staff-hours saved (transparent heuristic), and more.
-
-```bash
-GET /v1/metrics/digest?days=7
-```
-
-### 🏗 Production Hardening
-- Timing-safe auth (`hmac.compare_digest`)
-- Idempotency keys on `/v1/events` and `/v1/emergency`
-- Per-IP rate limiting
-- GDPR right-to-erasure
-- Deep health check that pings the LLM provider
-- JSON or Postgres storage (auto-selected via `DATABASE_URL`)
-
----
-
-## Quick Start
-
-### Option A — Local (Python)
-
-```bash
-git clone https://github.com/UmarMuhammad18/HotelOS
-cd HotelOS/hotel_ai
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env          # set GROQ_API_KEY or LLM_PROVIDER=fake
-uvicorn app.main:app --reload --port 8000
-```
-
-### Option B — Docker
-
-```bash
-cd hotel_ai
-docker build -t hotel-ai .
-docker run --rm -p 8000:8000 --env-file .env hotel-ai
-```
-
-Then open http://localhost:8000/docs
-
-### Run the tests
-
-```bash
-cd hotel_ai
-pip install -r requirements.txt -r requirements-dev.txt
-LLM_PROVIDER=fake pytest tests/ -v
-```
-
----
-
-## API Reference (key endpoints)
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `POST` | `/v1/events` | Main entry — classify and route a guest event |
-| `POST` | `/v1/emergency` | Hard emergency bypass (skips LLM) |
-| `POST` | `/v1/tasks/status` | Update task lifecycle + write outcome record |
-| `GET`  | `/v1/metrics/digest` | Human-readable weekly ROI digest |
-| `GET`  | `/v1/metrics/period` | Structured metrics |
-| `GET`  | `/v1/health` / `/v1/health/deep` | Liveness + LLM reachability |
-| `DELETE` | `/v1/guests/{id}?confirm=true` | GDPR erasure |
-
-Full contract: [`hotel_ai/docs/API.md`](hotel_ai/docs/API.md) and [`hotel_ai/docs/ARCHITECTURE.md`](hotel_ai/docs/ARCHITECTURE.md).
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| AI Advisor | Python 3.12, FastAPI, Pydantic v2 |
-| LLM Providers | Groq (default), Gemini, Anthropic, FakeLLM |
-| Memory / Telemetry | JSON (dev) or Postgres (prod) |
-| Backend | Node.js / Express |
-| Staff Dashboard | React |
-| Mobile | React Native |
-| CI | GitHub Actions (ruff + mypy + pytest) |
-| Container | Docker |
-
----
-
-## Roadmap (high level)
-
-See the detailed plan in [`hotel_ai/docs/ROADMAP.md`](hotel_ai/docs/ROADMAP.md).
-
-**Shipped recently:** Phase 2 smarter routing, Phase 3 memory learning, classify validation + preference-aware agent replies.
-
-**Next up:** emergency/moderation polish, then frontend dashboard polish.
-
----
+To rename the product, change `hotelos-web/src/lib/brand.ts`, then `index.html` and `public/manifest.webmanifest`, `hotelos-mobile/app.json`, and search for any remaining mentions of HotelOS.

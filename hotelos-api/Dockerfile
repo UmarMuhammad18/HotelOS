@@ -21,8 +21,10 @@ COPY --from=deps /build/hotelos-api/node_modules ./node_modules
 COPY hotelos-api/package.json ./
 COPY hotelos-api/src ./src
 COPY --from=web /build/hotelos-web/dist /app/hotelos-web/dist
-RUN mkdir -p /data && chown node:node /data
-USER node
+COPY hotelos-api/docker-entrypoint.sh /usr/local/bin/hotelos-entrypoint
+RUN mkdir -p /data && chown node:node /data && chmod 755 /usr/local/bin/hotelos-entrypoint
+# Starts as root only to make a freshly mounted disk writable, then drops to the node user.
+ENTRYPOINT ["hotelos-entrypoint"]
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
