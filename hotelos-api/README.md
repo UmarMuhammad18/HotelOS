@@ -73,7 +73,7 @@ All under `/api`, JSON, with `Authorization: Bearer <token>`. Staff calls take `
 | Session | `/me` `/me/password` `/me/push-token` | Signed in |
 | Operations | `/overview` `/rooms` `/tasks` `/staff` `/guests` `/stays/:id/check-in` `/stays/:id/check-out` `/inbox` `/suggestions` `/handover` `/notifications` `/activity` `/assistant` `/emergency` | Staff, managers, admins |
 | Management | `/insights` `/revenue` `/reviews` `/audit` `/team` (read) | Managers, admins |
-| Administration | `/portfolio` `/team` `/properties/:id` `/integrations/*` `/guests/:id/export` `/guests/:id/personal-data` `/demo/*` | Admins |
+| Administration | `/portfolio` `/team` `/team/:id/reset-password` `/properties/:id` `/integrations/*` `/guests/:id/export` `/guests/:id/personal-data` `/demo/*` | Admins |
 | Guest portal | `/guest/*` | The guest, for their own stay |
 | Connected systems | `/v1/*` with `X-Api-Key` | One hotel per key |
 | Payments | `/stripe/webhook` | Stripe, signature checked |

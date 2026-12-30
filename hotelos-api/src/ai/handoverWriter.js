@@ -54,21 +54,24 @@ function writeHandover(d) {
     paragraphs.push(`A few things to be aware of. ${cap(a)}${/[.!?]$/.test(a) ? '' : '.'}${more.map((m) => ` ${cap(m)}${/[.!?]$/.test(m) ? '' : '.'}`).join('')}`);
   }
 
-  if (d.arrivals.length) {
-    const vips = d.arrivals.filter((a) => a.vip);
-    const noted = d.arrivals.filter((a) => a.note && !a.vip).slice(0, 3);
-    const unassigned = d.arrivals.filter((a) => !a.roomNumber).length;
-    let text = `${cap(many(d.arrivals.length, 'guest is', 'guests are'))} still to arrive. `;
+  const due = [['today', d.arrivals.filter((a) => !a.tomorrow)], ['tomorrow', d.arrivals.filter((a) => a.tomorrow)]];
+  if (!due[0][1].length) paragraphs.push('Everyone due today has arrived.');
+  for (const [when, arrivals] of due) {
+    if (!arrivals.length) continue;
+    const vips = arrivals.filter((a) => a.vip);
+    const noted = arrivals.filter((a) => a.note && !a.vip).slice(0, 3);
+    const unassigned = arrivals.filter((a) => !a.roomNumber).length;
+    let text = when === 'today' ? `${cap(many(arrivals.length, 'guest is', 'guests are'))} still to arrive today. ` : `${cap(many(arrivals.length, 'guest arrives', 'guests arrive'))} tomorrow, ${d.tomorrowName}. `;
     const name = (a) => `${a.guestName}${a.roomNumber ? ` in ${a.roomNumber}` : ''}`;
     const aside = (a) => (a.note ? ` (${lower(a.note.split('. ').slice(0, 2).join('. ').replace(/\.$/, ''))})` : '');
     if (vips.length) text += `${join(vips.slice(0, 4).map((a) => name(a) + aside(a)))} ${vips.length === 1 ? 'is a VIP' : 'are VIPs'}. `;
     if (noted.length) text += `${noted.length === 1 ? 'One other has a note' : 'Some others have notes'} on file: ${join(noted.map((a) => name(a) + aside(a)))}. `.replace('One other has', vips.length ? 'One other has' : 'One has').replace('Some others have', vips.length ? 'Some others have' : 'Some have');
     if (unassigned) text += `${cap(many(unassigned, 'booking'))} still ${unassigned === 1 ? 'needs' : 'need'} a room.`;
     paragraphs.push(text.trim());
-  } else paragraphs.push('Everyone due today has arrived.');
+  }
 
   const waiting = d.rooms.dirty + d.rooms.cleaning;
-  let last = `${d.rooms.ready ? `${cap(many(d.rooms.ready, 'room is', 'rooms are'))} clean and empty${d.arrivals.length ? ` for ${many(d.arrivals.length, 'arrival')}` : ''}` : 'No clean rooms are free at the moment'}${waiting ? `, and ${many(waiting, 'more needs', 'more need')} cleaning` : ''}.`;
+  let last = `${d.rooms.ready ? `${cap(many(d.rooms.ready, 'room is', 'rooms are'))} clean and empty${due[0][1].length ? ` for today's ${many(due[0][1].length, 'remaining arrival')}` : ''}` : 'No clean rooms are free at the moment'}${waiting ? `, and ${many(waiting, 'more needs', 'more need')} cleaning` : ''}.`;
   if (d.unread) last += ` ${cap(many(d.unread, 'guest message is', 'guest messages are'))} waiting for a reply in the inbox.`;
   if (d.suggestions) last += ` If you get a quiet moment, there ${d.suggestions === 1 ? 'is one suggestion' : `are ${num(d.suggestions)} suggestions`} to look at for guests in house or arriving.`;
   paragraphs.push(last);

@@ -103,7 +103,7 @@ module.exports = (ctx) => {
     const columns = header.fields.map((h) => Object.entries(COLUMNS[kind]).find(([, names]) => names.includes(words(h)))?.[0] ?? null);
     const missing = REQUIRED[kind].filter(([key]) => !columns.includes(key)).map(([, label]) => label);
     if (kind === 'reservations' && !columns.includes('lastName') && !columns.includes('guestName')) missing.push('last_name');
-    if (missing.length) throw E.invalid(`The header row is missing: ${missing.join(', ')}. The README lists every column name we accept.`);
+    if (missing.length) throw E.invalid(`The header row is missing: ${missing.join(', ')}. See "Columns in this file" for the names we accept.`);
 
     const work = () => {
       const result = { rows: rows.length, created: 0, updated: 0, errors: [], dryRun };

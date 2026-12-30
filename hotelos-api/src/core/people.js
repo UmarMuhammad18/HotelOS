@@ -189,6 +189,19 @@ module.exports = (ctx) => {
     return presentMember(db.get('SELECT * FROM users WHERE id = ?', id));
   }
 
+  /** For someone who is locked out: a new temporary password, and every session they had ends. */
+  async function resetPassword(admin, id, actor) {
+    const user = db.get('SELECT * FROM users WHERE id = ? AND org_id = ?', id, admin.org_id);
+    if (!user) throw E.notFound('That person');
+    if (id === admin.id) throw E.conflict('own_account', 'Change your own password from your account menu instead.');
+    if (user.demo_login) throw E.forbidden('The shared demo accounts cannot be changed. Try it on another person.', 'demo_account');
+    if (!user.active) throw E.conflict('inactive', 'This account is turned off. Turn it back on first.');
+    const password = temporaryPassword();
+    await setPassword(id, password, true);
+    ctx.log.audit(actor, 'password.reset', user.email);
+    return { temporaryPassword: password };
+  }
+
   async function setPassword(userId, password, mustChange) {
     db.run('UPDATE users SET password_hash = ?, must_change_password = ?, token_version = token_version + 1, kept_session = NULL WHERE id = ?', await hash(password), mustChange ? 1 : 0, userId);
     ctx.hub.closeUser(userId);
@@ -196,6 +209,6 @@ module.exports = (ctx) => {
 
   return {
     getProperty, propertiesFor, present, presentMember, presentGuest, authenticate, login, staffSession, findStay, guestSession, changePassword, checkNewPassword,
-    onShift, usersAt, memberAt, staffAt, team, createMember, updateMember, setPassword, setProperties, hash, demoOk, DAY,
+    onShift, usersAt, memberAt, staffAt, team, createMember, updateMember, resetPassword, setPassword, setProperties, hash, demoOk, DAY,
   };
 };

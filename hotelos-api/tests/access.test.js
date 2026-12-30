@@ -132,6 +132,18 @@ test('changing a password signs out every other device', async () => {
   assert.equal((await here.get('/me')).status, 401, 'an old token stays dead after the account comes back');
 });
 
+test('an admin can reset a password, for their own people only', async () => {
+  const { member, temporaryPassword } = (await admin.post('/team', { name: 'Kim Roe', email: 'kim.roe@aldermoor.example', role: 'staff', department: 'spa', propertyIds: ['prp_london'] })).data;
+  const signIn = (password) => app.request('POST', '/api/auth/login', { body: { email: 'kim.roe@aldermoor.example', password } });
+  const kim = app.client((await signIn(temporaryPassword)).data.token); await kim.post('/me/password', { currentPassword: temporaryPassword, newPassword: 'kims-own-choice-1' });
+  const path = `/team/${member.id}/reset-password`;
+  assert.equal((await manager.post(path)).status, 403); assert.equal((await rival.post(path)).status, 404); assert.equal((await kim.get('/me')).status, 200);
+  const r = await admin.post(path); assert.equal(r.status, 200); assert.deepEqual(Object.keys(r.data), ['temporaryPassword']);
+  assert.equal((await kim.get('/me')).status, 401); assert.equal((await signIn('kims-own-choice-1')).status, 401); assert.equal((await signIn(r.data.temporaryPassword)).data.user.mustChangePassword, true);
+  assert.equal((await admin.get('/audit')).data[0].action, 'password.reset'); assert.ok(!JSON.stringify((await admin.get('/audit')).data).includes(r.data.temporaryPassword));
+  assert.equal((await admin.post('/team/usr_demo_admin/reset-password')).status, 409); assert.equal((await admin.post('/team/usr_demo_staff/reset-password')).status, 403);
+});
+
 test('admins cannot lock themselves out, and demo logins are protected', async () => {
   const me = (await rival.get('/me')).data.user;
   assert.equal((await rival.patch(`/team/${me.id}`, { active: false })).status, 409);

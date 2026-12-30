@@ -46,7 +46,7 @@ test('importing rooms and reservations', async () => {
   const r = (await send('reservations', csv)).data; assert.equal(r.created, 1); assert.deepEqual(r.errors.map((e) => e.line), [3, 4, 5, 6]); assert.match(r.errors[0].message, /already taken/);
   const [g] = (await staff.get('/guests?status=all&q=Z-1')).data; assert.equal(g.name, "Tara O'Neil"); assert.equal(g.vip, true); assert.equal(g.stay.nights, 3);
   assert.equal((await send('reservations', csv)).data.updated, 1, 'importing again updates');
-  assert.equal((await send('reservations', 'name,arrival\nx,y')).status, 422); assert.equal((await send('rooms', `number\n${'1\n'.repeat(5001)}`)).status, 422); assert.equal((await send('rooms', `number\n${'x'.repeat(1_600_000)}`)).status, 413);
+  assert.equal((await send('reservations', 'name,arrival\nx,y')).data.error.message.includes('Columns in this file'), true); assert.equal((await send('rooms', `number\n${'1\n'.repeat(5001)}`)).status, 422); assert.equal((await send('rooms', `number\n${'x'.repeat(1_600_000)}`)).status, 413);
 });
 
 test('machine access is idempotent', async () => {
@@ -171,6 +171,34 @@ test('serves the web app with a policy that fits it', async () => {
   assert.equal((await a.request('GET', '/assets/old.js')).status, 404); assert.equal((await a.request('GET', '/api/nope')).status, 401);
   assert.doesNotMatch(String((await a.request('GET', '/%2e%2e/%2e%2e/package.json')).data), /"dependencies"/); assert.equal((await a.request('GET', '/%E0%A4%A.js')).status, 400);
   await a.close(); fs.rmSync(dist, { recursive: true });
+});
+
+test('check-in and check-out can be shown at any hour', async () => {
+  const fresh = require('../src/demo/seed'); const { db } = ctx; const day = localDate(new Date(), 'Europe/London');
+  for (const hour of ['00:10', '06:30', '11:20', '15:30', '21:45', '23:50']) {
+    fresh.wipe(ctx); fresh.seed(ctx, zoned(day, hour, 'Europe/London'));
+    const late = db.all("SELECT s.*, r.housekeeping, r.type, r.out_of_order FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.id LIKE 'sty_demo_late%'"); assert.equal(late.length, 2);
+    for (const s of late) { assert.equal(s.status, 'booked', hour); assert.equal(s.check_in, day); assert.ok(['clean', 'inspected'].includes(s.housekeeping), `${hour} ${s.housekeeping}`); assert.equal(s.type, s.room_type); assert.equal(db.get("SELECT COUNT(*) AS n FROM stays WHERE room_id = ? AND status = 'in_house'", s.room_id).n, 0); }
+    assert.ok(db.get("SELECT COUNT(*) AS n FROM rooms WHERE property_id = 'prp_london' AND housekeeping IN ('dirty','cleaning')").n >= 2, `${hour} shows no rooms waiting`);
+    const out = db.get("SELECT * FROM stays WHERE id = 'sty_demo_leaving'"); assert.equal(out.status, 'in_house'); assert.equal(out.check_out, day);
+  }
+  ctx.demo.reset(); for (let i = 0; i < 150; i += 1) ctx.demo.tick();
+  assert.equal(db.get("SELECT COUNT(*) AS n FROM stays WHERE id LIKE 'sty_demo_late%' AND status = 'booked'").n, 2);
+  for (const id of ['sty_demo_late1', 'sty_demo_late2']) assert.equal((await staff.post(`/stays/${id}/check-in`, { roomId: ctx.stays.row(id).room_id })).status, 200);
+  assert.equal((await staff.post('/stays/sty_demo_leaving/check-out')).status, 200);
+});
+
+test('each demo hotel has its own character', () => {
+  ctx.demo.reset(); const [london, bath, edinburgh] = ['prp_london', 'prp_bath', 'prp_edinburgh'].map((id) => { const p = ctx.people.getProperty(id); return { ...ctx.overview.insights(p, 30), late: ctx.overview.get(p).tasks.overdue, reviews: ctx.db.get('SELECT AVG(rating) AS a FROM reviews WHERE property_id = ?', id).a }; });
+  assert.ok(bath.onTimeRate > london.onTimeRate && london.onTimeRate > edinburgh.onTimeRate + 0.05); assert.ok(bath.medianMinutes < london.medianMinutes && london.medianMinutes < edinburgh.medianMinutes);
+  assert.ok(bath.reviews > london.reviews && london.reviews > edinburgh.reviews); assert.ok(bath.late < edinburgh.late); assert.ok(edinburgh.problemRooms.slice(0, 3).some((r) => ['301', '206'].includes(r.roomNumber)));
+});
+
+test('the handover says which day guests arrive', () => {
+  const base = { shift: 'afternoon', now: new Date(), occupied: 5, total: 10, tasks: [], flags: [], doneThisShift: 0, medianMinutes: null, rooms: { ready: 3, dirty: 0, cleaning: 0 }, suggestions: 0, unread: 0, tomorrowName: 'Thursday 31 December' };
+  const a = (guestName, tomorrow) => ({ guestName, vip: false, roomNumber: '101', note: null, tomorrow }); const { writeHandover } = require('../src/ai/handoverWriter');
+  const both = writeHandover({ ...base, arrivals: [a('A B', false), a('C D', true), a('E F', true)] }); assert.match(both, /One guest is still to arrive today\./); assert.match(both, /Two guests arrive tomorrow, Thursday 31 December\./);
+  const later = writeHandover({ ...base, arrivals: [a('C D', true)] }); assert.match(later, /Everyone due today has arrived/); assert.doesNotMatch(later, /still to arrive/);
 });
 
 test('command line: create an organisation, back it up, read it back', () => {

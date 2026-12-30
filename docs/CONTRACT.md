@@ -6,7 +6,7 @@ TypeScript shapes live in `hotelos-web/src/lib/types.ts` (mirrored in `hotelos-m
 ## Ground rules
 
 - JSON, camelCase. Timestamps are ISO-8601 UTC strings. Calendar dates are `YYYY-MM-DD` in the property's timezone.
-- Money is an integer in minor units (`amountMinor`) in the property's `currency`.
+- Money is an integer in minor units (`amountMinor`) in the property's `currency` (two-decimal currencies only). Payment lines on a folio are negative.
 - Errors: `{ "error": { "code": "snake_case", "message": "Sentence a user can act on" } }` with 400/401/403/404/409/422/429/500/503.
 - Auth: `Authorization: Bearer <jwt>`. Only `/api/health`, `/api/config`, `/api/auth/*` and `POST /api/leads` are public.
 - Property scope: staff endpoints take `?propertyId=`. Omitted means the user's first property. A property the user has no access to is 403. An object id belonging to another property is 404.
@@ -37,7 +37,7 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 ## Session
 
 - `GET /api/me` -> `{user, properties, stay?}`
-- `POST /api/me/password` `{currentPassword,newPassword}` -> 204
+- `POST /api/me/password` `{currentPassword,newPassword}` (10+ characters) -> 204. While `mustChangePassword` is true every other staff endpoint answers 403 `password_change_required`
 - `POST /api/me/push-token` `{token, platform}` -> 204 ; `DELETE /api/me/push-token` `{token}` -> 204
 
 ## Operations (staff, manager, admin)
@@ -55,6 +55,7 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 - `GET /api/guests/:id` -> `GuestDetail`
 - `PATCH /api/guests/:id` `{vip?, preferences?, notes?, accessibility?}` -> `GuestDetail`
 - `POST /api/stays/:id/check-in` `{roomId}` -> `Stay` ; `POST /api/stays/:id/check-out` -> `Stay` (room becomes vacant + dirty, a turnover task is created; 409 `balance_due` if folio is unpaid unless `{force:true}`)
+- `GET /api/stays/:id/folio` -> `Folio` ; `POST /api/stays/:id/payments` `{amountMinor, method:"card"|"cash"|"transfer", reference?}` -> 201 `Folio` (front desk staff, managers, admins; records a payment taken at the desk, never more than the balance; audited)
 - `GET /api/inbox` -> `Thread[]` ; `GET /api/inbox/:stayId` -> `{thread: Thread, messages: Message[]}` (marks read)
 - `POST /api/inbox/:stayId` `{text}` -> 201 `Message`
 - `GET /api/suggestions?status=pending` -> `Suggestion[]` ; `POST /api/suggestions/:id/accept` -> `{suggestion, task}` ; `POST /api/suggestions/:id/dismiss` -> `{suggestion}`
@@ -82,7 +83,7 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 - `GET /api/integrations/keys` -> `ApiKey[]` ; `POST /api/integrations/keys` `{name,propertyId}` -> 201 `ApiKey & {secret}` (shown once) ; `DELETE /api/integrations/keys/:id` -> 204
 - `POST /api/integrations/import` `{propertyId, kind:"rooms"|"reservations", csv, dryRun}` -> `ImportResult`
 - `GET /api/guests/:id/export` -> full personal data JSON ; `DELETE /api/guests/:id/personal-data` -> 204 (anonymise)
-- Machine access, header `X-Api-Key`: `PUT /api/v1/reservations/:externalRef`, `PATCH /api/v1/rooms/:number`, `POST /api/v1/events` `{roomNumber?, text, source}`. Idempotent.
+- Machine access, header `X-Api-Key`: `PUT /api/v1/reservations/:externalRef`, `PATCH /api/v1/rooms/:number`, `POST /api/v1/events` `{roomNumber?, text, source}` -> `{task: Task | null}`. Idempotent.
 
 ## Guest portal (`guest`)
 
@@ -92,7 +93,7 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 - `GET /api/guest/folio` -> `Folio` ; `POST /api/guest/folio/pay` -> `{status:"redirect", url}` | `{status:"pay_at_desk"}`
 - `GET /api/guest/offers` -> `Offer[]` ; `POST /api/guest/offers/:id/accept` -> `Offer` (adds folio line and task)
 - `PATCH /api/guest/preferences` `{preferences?, doNotDisturb?, language?}` -> `GuestHome`
-- `POST /api/guest/checkout` -> `{stay, folio}` (409 `balance_due`)
+- `POST /api/guest/checkout` -> `{stay, folio}` (409 `balance_due`). Folio, 409 message and Pay always show the same amount; leaving early shows the shortened-stay total once the guest starts check-out
 - `POST /api/guest/review` `{rating 1-5, comment}` -> 201 `Review`
 
 ## Live updates
@@ -105,4 +106,4 @@ Staff sockets receive their property only. Guest sockets receive only their own 
 
 ## Demo mode
 
-`DEMO_MODE=true` seeds an organisation "Aldermoor Hotels" (fictional) with three properties: Aldermoor London (GBP, 48 rooms, 6 floors), Aldermoor Bath (GBP, 24 rooms), Aldermoor Edinburgh (GBP, 32 rooms), 90 days of history relative to *now*, and a slow live simulation (toggle `POST /api/demo/simulation` `{running}`; `POST /api/demo/reset`; admin only; 404 outside demo mode).
+`DEMO_MODE=true` seeds an organisation "Aldermoor Hotels" (fictional) with three properties: Aldermoor London (GBP, 48 rooms, 6 floors), Aldermoor Bath (GBP, 24 rooms), Aldermoor Edinburgh (GBP, 32 rooms), 90 days of history relative to *now*, and a slow live simulation (`GET /api/demo/simulation` -> `{running}`, toggle `POST /api/demo/simulation` `{running}`; `POST /api/demo/reset`; admin only; 404 outside demo mode).

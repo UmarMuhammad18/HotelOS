@@ -112,6 +112,8 @@ module.exports = (ctx) => {
   }));
   r.patch('/team/:id', admin, ok((req) => ctx.people.updateMember(req.principal.user, req.params.id, read(req.body, { role, department, propertyIds: idList('hotels'), active: bool('active') }), req.actor)));
 
+  r.post('/team/:id/reset-password', admin, ok((req) => { ctx.limiter.take(`reset:${req.principal.key}`, 30, 60_000); return ctx.people.resetPassword(req.principal.user, req.params.id, req.actor); }));
+
   const ownProperty = (req, wanted) => { const p = req.properties.find((x) => x.id === wanted); if (!p) throw E.notFound('That hotel'); return p; };
   const COLUMN = { name: 'name', wifiName: 'wifi_name', wifiPassword: 'wifi_password', checkInTime: 'check_in_time', checkOutTime: 'check_out_time', phone: 'phone', quietHoursStart: 'quiet_hours_start', quietHoursEnd: 'quiet_hours_end' };
   r.patch('/properties/:id', admin, ok((req) => {

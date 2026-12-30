@@ -5,7 +5,7 @@
  */
 const { lowerFirst } = require('../lib/text');
 const bcrypt = require('bcryptjs');
-const { addDays, localDate, localHour, zoned, weekday, iso, DAY } = require('../lib/time');
+const { addDays, localDate, localHour, zoned, weekday, iso, longDay, DAY } = require('../lib/time');
 const { GROUPS, STAFF } = require('./people');
 const { REQUESTS, EMERGENCIES, REVIEWS, TALKS, PREFS, NOTES, ACCESS } = require('./content');
 const { writeHandover } = require('../ai/handoverWriter');
@@ -22,7 +22,23 @@ const HOTELS = [
   { id: 'prp_bath', name: 'Aldermoor Bath', city: 'Bath', floors: 3, phone: '+44 1225 496 0155', wifi: 'Aldermoor Guest', pass: 'honey-stone-24', prefix: 'b', rates: { standard: 16500, deluxe: 21500, suite: 34000 }, p: [0.42, 0.44, 0.48, 0.54, 0.6, 0.8, 0.8], perDay: 0.36, active: 5, ooo: null },
   { id: 'prp_edinburgh', name: 'Aldermoor Edinburgh', city: 'Edinburgh', floors: 4, phone: '+44 131 496 0163', wifi: 'Aldermoor Guest', pass: 'old-town-32', prefix: 'e', rates: { standard: 15900, deluxe: 20500, suite: 33000 }, p: [0.46, 0.54, 0.6, 0.62, 0.64, 0.74, 0.74], perDay: 0.38, active: 7, ooo: '204', oooNote: 'New carpet being fitted' },
 ];
+/**
+ * Each hotel has its own character, so comparing them means something.
+ * speed scales every task, repairs scales maintenance on top, turnover is hours before a room is started, before/recent bend the last months.
+ */
+const PROFILES = {
+  prp_london: { speed: 1.2, repairs: 1.02, turnover: [0.4, 2.3], late: 2, older: 1.18, monthAgo: 1.04, today: 0.96 },
+  prp_bath: { speed: 0.7, repairs: 0.75, turnover: [0.2, 1.5], late: 0, older: 1.12, monthAgo: 1.02, today: 0.98 },
+  prp_edinburgh: { speed: 1.4, repairs: 1.35, turnover: [0.5, 3.1], late: 4, older: 1.32, monthAgo: 1.3, today: 0.86, trouble: { 301: 0.4, 206: 0.3 } },
+};
 const JAMES_ROOM = '506';
+/** Stays the demo can always count on at Aldermoor London, whatever the hour. The simulation leaves them alone. Days are relative to today; the room is empty from `free`. */
+const FIXED = {
+  [JAMES_ROOM]: { id: 'sty_demo_james', from: -2, to: 2, free: -2, james: true },
+  204: { id: 'sty_demo_late1', from: 0, to: 2, free: -1, expected: true, vip: true },
+  407: { id: 'sty_demo_late2', from: 0, to: 3, free: -1, expected: true },
+  308: { id: 'sty_demo_leaving', from: -2, to: 0, free: -2, leaving: true },
+};
 
 function rng(seed) {
   let a = seed >>> 0;
@@ -74,6 +90,9 @@ function seed(ctx, now = new Date()) {
   });
 
   function seedHotel(h, nextRef, addUser) {
+    const profile = PROFILES[h.id];
+    /** 1 is the profile's normal speed. Slides from `older` through `monthAgo` to `today`. */
+    const trend = (ms) => { const days = Math.max(0, (nowMs - ms) / DAY); return days < 30 ? profile.today + (profile.monthAgo - profile.today) * (days / 30) : profile.monthAgo + (profile.older - profile.monthAgo) * Math.min(1, (days - 30) / 120); };
     // ------------------------------------------------ team
     const team = {};
     for (const [name, department, shift] of STAFF[h.id]) {
@@ -108,17 +127,18 @@ function seed(ctx, now = new Date()) {
     const end = addDays(today, FUTURE_DAYS);
     const blocks = [];
     for (const room of rooms) {
-      const isJames = h.id === 'prp_london' && room.number === JAMES_ROOM;
+      const fixed = h.id === 'prp_london' ? FIXED[room.number] : undefined;
       const closed = room.number === h.ooo;
       let d = start;
       while (d < end) {
-        if (isJames && d === addDays(today, -2)) { blocks.push({ room, from: d, to: addDays(today, 2), james: true }); d = addDays(today, 2); continue; }
+        if (fixed && d === addDays(today, fixed.from)) { d = addDays(today, fixed.to); blocks.push({ room, from: addDays(today, fixed.from), to: d, fixed, james: fixed.james }); continue; }
+        if (fixed && d >= addDays(today, fixed.free) && d < addDays(today, fixed.from)) { d = addDays(d, 1); continue; }
         if (closed && d >= addDays(today, -4) && d < addDays(today, 5)) { d = addDays(d, 1); continue; }
         const lead = Math.max(0, (Date.parse(d) - Date.parse(today)) / DAY);
         const pace = lead ? Math.max(0.16, 0.9 - lead / 22) : 1;
         if (!R.chance(h.p[weekday(d)] * pace)) { d = addDays(d, 1); continue; }
         let to = addDays(d, R.weighted([[1, 24], [2, 32], [3, 21], [4, 11], [5, 7], [7, 5]], (x) => x[1])[0]);
-        if (isJames && d < addDays(today, -2) && to > addDays(today, -2)) to = addDays(today, -2);
+        if (fixed && d < addDays(today, fixed.free) && to > addDays(today, fixed.free)) to = addDays(today, fixed.free);
         if (closed && d < addDays(today, -4) && to > addDays(today, -4)) to = addDays(today, -4);
         blocks.push({ room, from: d, to });
         d = to;
@@ -159,7 +179,7 @@ function seed(ctx, now = new Date()) {
         // Try a few past guests who have been away for a week, rather than searching all of them.
         const awaySince = addDays(b.from, -6);
         for (let i = R.chance(0.26) && guests.length > 5 ? 8 : 0; i > 0 && !guest; i -= 1) { const g = R.pick(guests); if (g !== james && g.until < awaySince) guest = g; }
-        if (!guest) { guest = newGuest(at(b.from, 9) - R.int(3, 40) * DAY); guests.push(guest); }
+        if (!guest || b.fixed?.vip) { guest = newGuest(at(b.from, 9) - R.int(3, 40) * DAY); if (b.fixed?.vip) { guest.vip = true; guest.tier = 'gold'; } guests.push(guest); }
       }
       if (guest !== james) guest.until = b.to;
       const late = R.chance(0.08);
@@ -168,20 +188,20 @@ function seed(ctx, now = new Date()) {
       const ready = freeFrom.get(b.room.id) ?? 0;
       if (arrives < ready + 0.4 * HOUR) arrives = ready + R.between(0.4, 1.1) * HOUR;
       const leaves = at(b.to, late ? R.between(11.4, 12.9) : R.between(6.8, 11.1));
-      if (b.james) { b.arrives = at(b.from, 16.2); b.leaves = at(b.to, 9.5); } else { b.arrives = arrives; b.leaves = leaves; }
-      const cleanStart = b.leaves + R.between(0.3, 2) * HOUR;
+      if (b.james) { b.arrives = at(b.from, 16.2); b.leaves = at(b.to, 9.5); } else { b.arrives = b.fixed?.expected ? Math.max(arrives, nowMs + HOUR) : arrives; b.leaves = b.fixed?.leaving ? Math.max(leaves, nowMs + HOUR) : leaves; }
+      const cleanStart = b.leaves + R.between(...profile.turnover) * (h.id === 'prp_edinburgh' ? trend(b.leaves) : 1) * HOUR;
       Object.assign(b, { guest, cleanStart, cleanEnd: cleanStart + R.between(0.5, 0.85) * HOUR, inspected: R.chance(0.45) });
       freeFrom.set(b.room.id, b.cleanEnd);
       b.status = b.leaves <= nowMs ? 'departed' : b.arrives <= nowMs ? 'in_house' : 'booked';
       if (b.status === 'booked' && b.from < today) b.status = 'in_house';
-      b.id = b.james ? 'sty_demo_james' : id('sty');
+      b.id = b.fixed?.id ?? id('sty');
       b.ref = b.james ? 'BK-1000' : nextRef();
       b.adults = b.james ? 1 : b.room.type === 'suite' ? 2 : R.weighted([[1, 38], [2, 56], [3, 6]], (x) => x[1])[0];
       const dow = weekday(b.from);
       const factor = (dow === 5 || dow === 6 ? 1.1 : dow === 0 ? 0.92 : 1.02) * R.between(0.93, 1.08);
       b.nightly = b.james ? 24500 : Math.round((b.room.rate * factor) / 100) * 100;
       b.source = R.weighted([['Direct', 34], ['Booking.com', 31], ['Expedia', 13], ['Corporate', 14], ['Travel agent', 8]], (x) => x[1])[0];
-      b.assigned = b.status !== 'booked' || b.from <= addDays(today, 2) ? !(b.from === today && b.status === 'booked' && !b.guest.vip && R.chance(0.12)) : R.chance(0.35);
+      b.assigned = !!b.fixed || (b.status !== 'booked' || b.from <= addDays(today, 2) ? !(b.from === today && b.status === 'booked' && !b.guest.vip && R.chance(0.12)) : R.chance(0.35));
       stays.push(b);
     }
     for (const g of guests) {
@@ -189,6 +209,24 @@ function seed(ctx, now = new Date()) {
         id: g.id, property_id: h.id, first_name: g.first, last_name: g.last, email: `${slug(g.first)}.${slug(g.last)}@example.com`, phone: `+44 7700 900${String(R.int(0, 999)).padStart(3, '0')}`, language: g.lang,
         vip: g.vip ? 1 : 0, loyalty_tier: g.tier, notes: g.notes, accessibility: g.accessibility, preferences: JSON.stringify(g.preferences), created_at: iso(g.created),
       });
+    }
+
+    // London always has a few rooms waiting, so the board shows every state whatever the hour.
+    const skipped = new Set(); // guests staying on who have not had today's clean
+    if (h.id === 'prp_london') {
+      const inside = new Set(stays.filter((s) => s.status === 'in_house').map((s) => s.room.id));
+      const expected = new Set(stays.filter((s) => s.status === 'booked' && s.from <= today).map((s) => s.room.id));
+      const latest = new Map(stays.filter((s) => s.status === 'departed').map((s) => [s.room.id, s]));
+      const empty = [...latest.values()].filter((s) => !inside.has(s.room.id) && s.room.number !== h.ooo && !FIXED[s.room.number]);
+      const waiting = empty.filter((s) => s.cleanEnd > nowMs).length;
+      // Rooms nobody needs today go first, then the ones left most recently.
+      const picked = empty.filter((s) => s.cleanEnd <= nowMs).sort((a, b) => expected.has(a.room.id) - expected.has(b.room.id) || b.leaves - a.leaves).slice(0, Math.max(0, 3 - waiting));
+      picked.forEach((s, i) => {
+        s.cleanStart = i === 0 && !waiting ? nowMs - 12 * 60_000 : nowMs + (1 + i) * HOUR;
+        s.cleanEnd = s.cleanStart + 0.7 * HOUR;
+        s.dueBy = nowMs + (2.5 + i) * HOUR;
+      });
+      stays.filter((s) => s.status === 'in_house' && !s.fixed && s.from < today && s.to > today).slice(0, Math.max(0, 3 - waiting - picked.length)).forEach((s) => skipped.add(s.room.id));
     }
 
     // ------------------------------------------------ room state right now
@@ -207,6 +245,7 @@ function seed(ctx, now = new Date()) {
         if (guestIn.from === addDays(today, -1) && hourNow < until) cleaned = Math.min(cleaned, guestIn.arrives - 0.5 * HOUR);
       } else if (guestIn) state = guestIn.from === today ? 'inspected' : 'clean';
       else if (out && out.cleanEnd > nowMs) { state = out.cleanStart > nowMs ? 'dirty' : 'cleaning'; cleaned = out.arrives - HOUR; } else if (out && !out.inspected) state = 'clean';
+      if (skipped.has(room.id)) state = 'dirty';
       if (room.number === h.ooo) state = 'clean';
       room.state = state;
       db.insert('rooms', {
@@ -244,6 +283,7 @@ function seed(ctx, now = new Date()) {
           if (!prepaid && R.chance(0.34) && breakfast < Math.min(s.leaves, nowMs)) charge(next, 'Breakfast', 'food', 1800 * s.adults, breakfast);
         }
       }
+      if (s.fixed?.leaving && total) folio(s, today, 'Card payment', 'payment', -total, nowMs); // paid up, so check-out goes straight through
       if (s.status === 'departed' && total) folio(s, s.to, 'Card payment', 'payment', -total, s.leaves);
     }
 
@@ -263,15 +303,15 @@ function seed(ctx, now = new Date()) {
       else t.status = 'open';
       return t;
     }
-    // The team gets a little quicker as the months go by.
-    const pace = (ms) => 1 + 0.28 * Math.max(0, (nowMs - ms) / DAY / HISTORY);
+    const pace = (ms, department) => trend(ms) * profile.speed * (department === 'maintenance' ? profile.repairs : 1);
     const menu = REQUESTS.filter((q) => !q.spa || hasSpa);
     const make = (q, s, created, says = R.pick(q.says), extra = {}) => addTask({ dep: q.dep, issue: q.issue, title: q.title, guestTitle: q.guest, pri: q.pri ?? 'normal', text: says, stay: s, room: s.room, created, source: R.chance(0.82) ? 'guest' : 'staff', ...extra });
 
+    const nextIn = new Set(stays.map((s) => `${s.room.id} ${s.from}`));
     for (const s of stays) {
       if (s.status === 'booked') continue;
       if (s.status === 'departed' && s.leaves < nowMs) {
-        const t = addTask({ dep: 'housekeeping', issue: 'turnover', title: `Turn over room ${s.room.number}`, text: 'Guest has checked out.', room: s.room, created: s.leaves, due: Math.max(at(s.to, 15), s.leaves + 3 * HOUR), source: 'system' });
+        const t = addTask({ dep: 'housekeeping', issue: 'turnover', title: `Turn over room ${s.room.number}`, text: 'Guest has checked out.', room: s.room, created: s.leaves, due: s.dueBy ?? (nextIn.has(`${s.room.id} ${s.to}`) ? Math.max(at(s.to, 15), s.leaves + 2 * HOUR) : s.leaves + 3 * HOUR), source: 'system' });
         const who = worker('housekeeping', s.cleanStart);
         if (s.cleanEnd <= nowMs) Object.assign(t, { status: 'done', who, started: s.cleanStart, done: s.cleanEnd });
         else if (s.cleanStart <= nowMs) Object.assign(t, { status: 'in_progress', who, started: s.cleanStart });
@@ -279,18 +319,19 @@ function seed(ctx, now = new Date()) {
       }
       if (s.james) continue;
       for (let d = s.from; d <= s.to; d = addDays(d, 1)) {
-        if (!R.chance(h.perDay)) continue;
-        const q = R.weighted(menu);
+        const trouble = R.chance(profile.trouble?.[s.room.number] ?? 0); // rooms with a fault nobody has got to the bottom of
+        if (!trouble && !R.chance(h.perDay)) continue;
+        const q = trouble ? REQUESTS.find((x) => x.issue === (s.room.number === '301' ? 'aircon' : 'shower')) : R.weighted(menu);
         const created = at(d, R.between(q.at[0], q.at[1]));
         if (created < s.arrives + 0.3 * HOUR || created > Math.min(s.leaves - 0.6 * HOUR, nowMs - 3 * 60_000)) continue;
-        const t = schedule(make(q, s, created), Math.max(3, R.around(q.dur * pace(created), 0.42)));
+        const t = schedule(make(q, s, created), Math.max(3, R.around(q.dur * pace(created, q.dep), 0.42)));
         if (t.status !== 'done') { t.status = 'done'; t.who ??= worker(t.dep, created); t.started ??= created + 60_000; t.done = nowMs - 60_000; } // work in hand right now is chosen below
         if (R.chance(0.015)) { t.status = 'cancelled'; t.done = null; }
         // Now and then the same thing goes wrong twice in a day.
-        else if (q.dep === 'maintenance' && R.chance(0.07)) {
+        else if (q.dep === 'maintenance' && R.chance(trouble ? 0.3 : 0.07)) {
           const again = t.done + R.between(1.5, 9) * HOUR;
           if (again < Math.min(s.leaves - HOUR, nowMs - 2 * HOUR)) {
-            const second = schedule(make(q, s, again, R.pick(['It has stopped working again', 'Same problem again I am afraid', 'This is still not right']), { pri: 'high', repeatOf: t, source: 'guest' }), R.around(24 * pace(again), 0.35));
+            const second = schedule(make(q, s, again, R.pick(['It has stopped working again', 'Same problem again I am afraid', 'This is still not right']), { pri: 'high', repeatOf: t, source: 'guest' }), R.around(24 * pace(again, 'maintenance'), 0.35));
             schedule(addTask({ dep: 'guest_relations', issue: 'follow_up', title: 'Check in with this guest: repeat problem', pri: 'high', stay: s, room: s.room, created: again + 1000, source: 'ai', text: `${q.title} was reported twice within 24 hours.` }), R.around(23, 0.3));
             if (second.status !== 'done') { second.status = 'done'; second.done = nowMs - 5 * 60_000; }
           }
@@ -334,18 +375,18 @@ function seed(ctx, now = new Date()) {
     const board = Math.max(3, Math.round(h.active * (night ? 0.45 : 1)));
     const suited = (hr) => menu.filter((q) => hr >= q.at[0] && hr <= q.at[1]);
     const used = new Set();
-    const kinds = new Set(['aircon', 'shower']); // each kind of job once, so the board looks like a real day
+    const kinds = new Set(['aircon', 'shower', 'cleaning', 'tv', 'light'].slice(0, Math.max(2, profile.late + 1))); // each kind of job once, so the board looks like a real day
     for (let i = 0; i < board && present.length > i; i += 1) {
       let s; do { s = R.pick(present); } while (used.has(s)); used.add(s);
-      const late = i < (h.id === 'prp_london' ? 2 : 1);
+      const late = i < Math.min(profile.late, night ? 2 : 9);
       const created = nowMs - (late ? R.between(66, 95) : i === 2 ? R.between(9, 16) : R.between(3, 48)) * 60_000;
       const hr = localHour(new Date(created), TZ);
       const pool = night ? REQUESTS.filter((q) => ['towels', 'noise', 'room_service', 'light', 'tv', 'toiletries', 'shower'].includes(q.issue)) : suited(hr);
       const fresh = (pool.length ? pool : menu).filter((x) => !kinds.has(x.issue));
       let q = R.weighted(fresh.length ? fresh : menu);
       if (i === 2 && !night) q = REQUESTS.find((x) => x.issue === 'aircon');
-      if (late && !night) q = REQUESTS.find((x) => x.issue === (i ? 'cleaning' : 'shower'));
-      else if (late && q.pri === 'high') q = REQUESTS.find((x) => x.issue === 'toiletries');
+      if (late && !night) q = REQUESTS.find((x) => x.issue === ['shower', 'cleaning', 'tv', 'light'][i]);
+      else if (late) q = REQUESTS.find((x) => x.issue === (i ? 'towels' : 'toiletries'));
       kinds.add(q.issue);
       const t = make(q, s, created);
       t.due = created + DUE[t.pri] * 60_000;
@@ -407,7 +448,7 @@ function seed(ctx, now = new Date()) {
     // ------------------------------------------------ reviews
     const recent = stays.filter((s) => s.status === 'departed' && !jamesPast.includes(s) && s.leaves > nowMs - Math.min(70, HISTORY - 2) * DAY && s.leaves < nowMs - 1.2 * DAY).sort((a, b) => b.leaves - a.leaves);
     REVIEWS[h.id].forEach(([rating, comment, source, response], i) => {
-      const s = recent[Math.floor((i * recent.length) / REVIEWS[h.id].length)]; if (!s) return;
+      const s = recent[Math.floor(recent.length * (i / REVIEWS[h.id].length) ** 1.5)]; if (!s) return; // more of them lately
       const created = Math.min(s.leaves + R.between(0.4, 2.5) * DAY, nowMs - R.between(1, 5) * HOUR);
       const answered = response && nowMs - created > 1.4 * DAY ? created + R.between(0.4, 1.2) * DAY : null;
       db.insert('reviews', { id: id('rev'), property_id: h.id, stay_id: s.id, guest_name: `${s.guest.first} ${s.guest.last}`, rating, comment, source, response: answered ? response : null, responded_at: answered ? iso(answered) : null, created_at: iso(created) });
@@ -430,7 +471,7 @@ function seed(ctx, now = new Date()) {
       const mins = closed.filter((t) => t.source !== 'system').map((t) => (t.done - t.created) / 60_000);
       const inHouse = stays.filter((s) => s.status !== 'booked' && s.arrives <= T && s.leaves > T).length;
       const arrivals = stays.filter((s) => s.from === (hr === 22 ? addDays(date, 1) : date) && s.arrives > T).sort((a, b) => b.guest.vip - a.guest.vip).slice(0, 40)
-        .map((s) => ({ guestName: `${s.guest.first} ${s.guest.last}`, vip: s.guest.vip, roomNumber: s.room.number, note: s.guest.accessibility ?? (Object.keys(s.guest.preferences).length ? Object.entries(s.guest.preferences).map(([k, v]) => `${k.toLowerCase()} ${v}`).join(', ') : null) }));
+        .map((s) => ({ guestName: `${s.guest.first} ${s.guest.last}`, vip: s.guest.vip, roomNumber: s.room.number, tomorrow: hr === 22, note: s.guest.accessibility ?? (Object.keys(s.guest.preferences).length ? Object.entries(s.guest.preferences).map(([k, v]) => `${k.toLowerCase()} ${v}`).join(', ') : null) }));
       const flags = tasks.filter((t) => t.repeatOf && t.created <= T && t.created > T - 36 * HOUR).slice(-3).map((t) => ({ roomNumber: t.room.number, text: `Reported twice in a day (${lowerFirst(t.title)}). Worth a personal check that it is really fixed.` }));
       if (h.ooo && T > at(addDays(today, -4), 0)) flags.push({ roomNumber: h.ooo, text: `Out of order: ${h.oooNote.toLowerCase()}. Do not sell it.` });
       const dirty = activeThen.filter((t) => t.issue === 'turnover').length;
@@ -438,8 +479,8 @@ function seed(ctx, now = new Date()) {
       const hid = id('hnd');
       db.insert('handovers', {
         id: hid, property_id: h.id, shift, created_by: by.name, note: i === 0 && h.id === 'prp_london' ? 'Wine delivery is due at the back door before lunch tomorrow. Sam knows where it goes.' : null, created_at: iso(T - R.int(2, 14) * 60_000),
-        narrative: writeHandover({ shift, now: new Date(T), occupied: inHouse, total: rooms.length, tasks: activeThen.map(asTask), arrivals, flags, doneThisShift: closed.length, medianMinutes: mins.length ? Math.round(mins.sort((a, b) => a - b)[mins.length >> 1]) : null, rooms: { ready: Math.max(0, rooms.length - inHouse - dirty - (h.ooo ? 1 : 0)), dirty, cleaning: 0 }, suggestions: 0, unread: 0 }),
-        snapshot: JSON.stringify({ taskIds: activeThen.map((t) => t.id), arrivals, flags }),
+        narrative: writeHandover({ shift, now: new Date(T), tomorrowName: longDay(addDays(date, 1)), occupied: inHouse, total: rooms.length, tasks: activeThen.map(asTask), arrivals, flags, doneThisShift: closed.length, medianMinutes: mins.length ? Math.round(mins.sort((a, b) => a - b)[mins.length >> 1]) : null, rooms: { ready: Math.max(0, rooms.length - inHouse - dirty - (h.ooo ? 1 : 0)), dirty, cleaning: 0 }, suggestions: 0, unread: 0 }),
+        snapshot: JSON.stringify({ taskIds: activeThen.map((t) => t.id), arrivals: arrivals.map(({ tomorrow, ...a }) => a), flags }),
       });
       if (i > 0 || nowMs - T > 0.5 * HOUR) { const next = worker('front_desk', T + HOUR); if (next.id !== by.id) db.insert('handover_acks', { handover_id: hid, user_id: next.id, name: next.name, at: iso(Math.min(T + R.int(3, 25) * 60_000, nowMs)) }); }
     }

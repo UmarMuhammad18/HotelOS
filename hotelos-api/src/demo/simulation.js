@@ -8,6 +8,9 @@ const { REQUESTS } = require('./content');
 const { iso, localHour, localDate, plusMinutes } = require('../lib/time');
 const { ACTIVE } = require('../lib/enums');
 
+/** James, two late arrivals and one departure stay as they are, so check-in and check-out can always be shown. */
+const FIXED = "('sty_demo_james','sty_demo_late1','sty_demo_late2','sty_demo_leaving')";
+const NOT_FIXED = `s.id NOT IN ${FIXED}`;
 const HOTELS = [['prp_london', 6], ['prp_bath', 2], ['prp_edinburgh', 3]];
 const CAP = { prp_london: 14, prp_bath: 7, prp_edinburgh: 9 };
 const QUESTIONS = ['Is there anywhere nearby that does a good flat white?', 'Would you happen to know if there is a pharmacy open late?', 'What time does the bar close tonight?', 'Could you tell me if the restaurant does small plates?', 'Is it far to walk to the station from here?'];
@@ -26,10 +29,13 @@ module.exports = (ctx) => {
     return pick(on.length ? on : team.length ? team : all);
   }
 
+  /** London keeps at least three rooms dirty or being cleaned, so the board always shows every state. */
+  const keepsDirty = (property) => property.id === 'prp_london' && db.get("SELECT COUNT(*) AS n FROM rooms WHERE property_id = ? AND out_of_order = 0 AND housekeeping IN ('dirty','cleaning')", property.id).n <= 3;
+
   function progress(property) {
     const t = db.get(`SELECT t.* FROM tasks t LEFT JOIN rooms r ON r.id = t.room_id LEFT JOIN users u ON u.id = t.assignee_id
-      WHERE t.property_id = ? AND t.status IN ${ACTIVE} AND t.priority != 'emergency' AND COALESCE(t.stay_id, '') != 'sty_demo_james' AND COALESCE(u.demo_login, 0) = 0
-        AND (t.touched_at IS NULL OR t.touched_at < ?) AND ${untouchedRoom} AND (t.due_at IS NULL OR t.due_at < ?) AND (t.status != 'in_progress' OR t.started_at < ?)
+      WHERE t.property_id = ? AND t.status IN ${ACTIVE} AND t.priority != 'emergency' AND COALESCE(t.stay_id, '') NOT IN ${FIXED} AND COALESCE(u.demo_login, 0) = 0
+        ${keepsDirty(property) ? "AND t.issue != 'turnover'" : ''} AND (t.touched_at IS NULL OR t.touched_at < ?) AND ${untouchedRoom} AND (t.due_at IS NULL OR t.due_at < ?) AND (t.status != 'in_progress' OR t.started_at < ?)
       ORDER BY t.status = 'in_progress' DESC, t.due_at LIMIT 1 OFFSET ?`, property.id, quiet(), quiet(), plusMinutes(new Date(), 240), plusMinutes(new Date(), -4), Math.floor(Math.random() * 3));
     if (!t) return false;
     const who = t.assignee_id ? db.get('SELECT id, name FROM users WHERE id = ?', t.assignee_id) : worker(property, t.department);
@@ -39,7 +45,7 @@ module.exports = (ctx) => {
 
   const someGuest = (property, extra = '') => {
     const rows = db.all(`SELECT s.*, g.first_name || ' ' || g.last_name AS guest_name FROM stays s JOIN guests g ON g.id = s.guest_id JOIN rooms r ON r.id = s.room_id
-      WHERE s.property_id = ? AND s.status = 'in_house' AND s.id != 'sty_demo_james' AND s.check_out > ? AND ${untouchedRoom} ${extra}`, property.id, localDate(new Date(), property.timezone), quiet());
+      WHERE s.property_id = ? AND s.status = 'in_house' AND ${NOT_FIXED} AND s.check_out > ? AND ${untouchedRoom} ${extra}`, property.id, localDate(new Date(), property.timezone), quiet());
     return rows.length ? pick(rows) : null;
   };
 
@@ -75,8 +81,8 @@ module.exports = (ctx) => {
 
   function housekeeping(property) {
     const hour = localHour(new Date(), property.timezone);
-    if (hour < 8.5 || hour > 17) return false;
-    const r = db.get(`SELECT r.* FROM rooms r JOIN stays s ON s.room_id = r.id AND s.status = 'in_house' WHERE r.property_id = ? AND r.housekeeping IN ('dirty','cleaning') AND r.do_not_disturb = 0 AND s.id != 'sty_demo_james' AND ${untouchedRoom}
+    if (hour < 8.5 || hour > 17 || keepsDirty(property)) return false;
+    const r = db.get(`SELECT r.* FROM rooms r JOIN stays s ON s.room_id = r.id AND s.status = 'in_house' WHERE r.property_id = ? AND r.housekeeping IN ('dirty','cleaning') AND r.do_not_disturb = 0 AND ${NOT_FIXED} AND ${untouchedRoom}
       ORDER BY r.housekeeping = 'cleaning' DESC LIMIT 1 OFFSET ?`, property.id, quiet(), Math.floor(Math.random() * 2));
     if (!r) return false;
     ctx.rooms.setHousekeeping(property, r.id, r.housekeeping === 'cleaning' ? 'clean' : 'cleaning', as(worker(property, 'housekeeping')));
@@ -88,7 +94,7 @@ module.exports = (ctx) => {
     const today = localDate(new Date(), property.timezone);
     const desk = as(worker(property, 'front_desk'));
     if (hour >= 7 && hour < 13) {
-      const s = db.get(`SELECT s.* FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.property_id = ? AND s.status = 'in_house' AND s.check_out <= ? AND s.id != 'sty_demo_james' AND ${untouchedRoom} LIMIT 1`, property.id, today, quiet());
+      const s = db.get(`SELECT s.* FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.property_id = ? AND s.status = 'in_house' AND s.check_out <= ? AND ${NOT_FIXED} AND ${untouchedRoom} LIMIT 1`, property.id, today, quiet());
       if (!s) return false;
       return db.tx(() => {
         const { balanceMinor } = ctx.stays.folio(s.id, property.currency);
@@ -98,7 +104,7 @@ module.exports = (ctx) => {
       });
     }
     if (hour >= 14.5 && hour < 23.5) {
-      const s = db.get(`SELECT s.id, s.room_id FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.property_id = ? AND s.status = 'booked' AND s.check_in = ? AND r.out_of_order = 0 AND r.housekeeping IN ('clean','inspected') AND ${untouchedRoom}
+      const s = db.get(`SELECT s.id, s.room_id FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.property_id = ? AND s.status = 'booked' AND ${NOT_FIXED} AND s.check_in = ? AND r.out_of_order = 0 AND r.housekeeping IN ('clean','inspected') AND ${untouchedRoom}
         AND NOT EXISTS (SELECT 1 FROM stays x WHERE x.room_id = r.id AND x.status = 'in_house') LIMIT 1`, property.id, today, quiet());
       if (!s) return false;
       ctx.stays.checkIn(property, s.id, s.room_id, desk);

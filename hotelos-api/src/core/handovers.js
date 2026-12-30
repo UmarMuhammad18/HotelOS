@@ -4,7 +4,7 @@ const P = require('./present');
 const E = require('../lib/errors');
 const { writeHandover } = require('../ai/handoverWriter');
 const { newId } = require('../lib/ids');
-const { iso, addDays, localDate, localHour, shiftAt, zoned, plusMinutes } = require('../lib/time');
+const { iso, addDays, localDate, localHour, shiftAt, zoned, plusMinutes, longDay } = require('../lib/time');
 const { ACTIVE } = require('../lib/enums');
 
 module.exports = (ctx) => {
@@ -26,9 +26,9 @@ module.exports = (ctx) => {
     const today = localDate(now, property.timezone);
     const lastDay = localHour(now, property.timezone) >= 20 ? addDays(today, 1) : today;
     const tasks = ctx.tasks.list(property, { status: 'active' }, {});
-    const arrivals = db.all(`SELECT g.*, r.number AS room_number FROM stays s JOIN guests g ON g.id = s.guest_id LEFT JOIN rooms r ON r.id = s.room_id
-      WHERE s.property_id = ? AND s.status = 'booked' AND s.check_in <= ? AND s.check_out > ? ORDER BY g.vip DESC, g.last_name`, property.id, lastDay, today)
-      .map((g) => ({ guestName: `${g.first_name} ${g.last_name}`, vip: !!g.vip, roomNumber: g.room_number, note: arrivalNote(g) }));
+    const arrivals = db.all(`SELECT g.*, r.number AS room_number, s.check_in FROM stays s JOIN guests g ON g.id = s.guest_id LEFT JOIN rooms r ON r.id = s.room_id
+      WHERE s.property_id = ? AND s.status = 'booked' AND s.check_in <= ? AND s.check_out > ? ORDER BY s.check_in, g.vip DESC, g.last_name`, property.id, lastDay, today)
+      .map((g) => ({ guestName: `${g.first_name} ${g.last_name}`, vip: !!g.vip, roomNumber: g.room_number, note: arrivalNote(g), tomorrow: g.check_in > today }));
 
     const flags = [];
     for (const r of db.all(`SELECT DISTINCT r.number, t.title FROM tasks t JOIN rooms r ON r.id = t.room_id WHERE t.property_id = ? AND t.repeat_of IS NOT NULL AND t.created_at > ? ORDER BY t.created_at DESC LIMIT 4`, property.id, plusMinutes(now, -36 * 60))) {
@@ -72,12 +72,12 @@ module.exports = (ctx) => {
         const since = iso(shiftStart(property, at));
         const shift = shiftAt(at, property.timezone);
         const narrative = writeHandover({
-          shift, now: at, occupied: o.occupancy.occupied, total: o.occupancy.total, tasks, arrivals, flags,
+          shift, now: at, tomorrowName: longDay(addDays(localDate(at, property.timezone), 1)), occupied: o.occupancy.occupied, total: o.occupancy.total, tasks, arrivals, flags,
           doneThisShift: db.get("SELECT COUNT(*) AS n FROM tasks WHERE property_id = ? AND status = 'done' AND completed_at >= ?", property.id, since).n,
           medianMinutes: ctx.overview.median(property.id, since, iso(at)), rooms: o.rooms, suggestions: o.pendingSuggestions, unread: o.unreadMessages,
         });
         const id = newId('hnd');
-        db.insert('handovers', { id, property_id: property.id, shift, created_by: actor.name, narrative, note: note ?? null, snapshot: JSON.stringify({ taskIds: tasks.map((t) => t.id), arrivals, flags }), created_at: iso(at) });
+        db.insert('handovers', { id, property_id: property.id, shift, created_by: actor.name, narrative, note: note ?? null, snapshot: JSON.stringify({ taskIds: tasks.map((t) => t.id), arrivals: arrivals.map(({ tomorrow, ...a }) => a), flags }), created_at: iso(at) });
         ctx.log.activity(property.id, actor, `Wrote the ${shift} handover`);
         ctx.notify.users(ctx.people.usersAt(property.id).filter((u) => u.id !== actor.id && ctx.people.onShift(u, property)).map((u) => u.id), property.id,
           { title: 'New shift handover', body: `${actor.name} handed over the ${shift} shift.`, kind: 'info', link: '/app/handover' });
