@@ -1,43 +1,23 @@
-"""
-Per-IP sliding-window rate limiter.
-
-In-process by default. When REDIS_URL is configured, uses Redis so
-multi-replica deploys share the same counters.
-"""
+"""Sliding 60-second rate limiter, held in this process."""
 
 from __future__ import annotations
 
 import time
-from collections import defaultdict, deque
+from collections import deque
 from threading import Lock
-from typing import Deque
 
-from app.utils.logging import get_logger
-
-log = get_logger(__name__)
+_MAX_KEYS = 10_000
 
 
 class RateLimiter:
-    """Sliding 60s window. max_per_minute=0 disables."""
+    """Allow `max_per_minute` hits per key. 0 disables the limiter."""
 
-    def __init__(self, max_per_minute: int = 60, redis_url: str = "") -> None:
+    def __init__(self, max_per_minute: int = 600) -> None:
         if max_per_minute < 0:
             raise ValueError("max_per_minute must be >= 0")
         self.max_per_minute = max_per_minute
-        self._redis_url = redis_url
-        self._redis = None
-        self._hits: dict[str, Deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = {}
         self._lock = Lock()
-        if redis_url:
-            try:
-                import redis
-
-                self._redis = redis.Redis.from_url(redis_url, decode_responses=True)
-                self._redis.ping()
-                log.info("rate_limiter_redis")
-            except Exception as e:  # noqa: BLE001
-                log.warning("rate_limiter_redis_fallback", extra={"error": str(e)})
-                self._redis = None
 
     @property
     def enabled(self) -> bool:
@@ -46,42 +26,25 @@ class RateLimiter:
     def check(self, key: str) -> bool:
         if not self.enabled:
             return True
-        if self._redis is not None:
-            return self._check_redis(key)
-        return self._check_memory(key)
-
-    def _check_memory(self, key: str) -> bool:
         now = time.monotonic()
-        window_start = now - 60.0
         with self._lock:
-            q = self._hits[key]
-            while q and q[0] < window_start:
-                q.popleft()
-            if len(q) >= self.max_per_minute:
+            if key not in self._hits and len(self._hits) >= _MAX_KEYS:
+                self._drop_idle(now)
+            hits = self._hits.setdefault(key, deque())
+            while hits and hits[0] < now - 60.0:
+                hits.popleft()
+            if len(hits) >= self.max_per_minute:
                 return False
-            q.append(now)
+            hits.append(now)
             return True
 
-    def _check_redis(self, key: str) -> bool:
-        assert self._redis is not None
-        rkey = f"rl:{key}"
-        now = time.time()
-        pipe = self._redis.pipeline()
-        pipe.zremrangebyscore(rkey, 0, now - 60)
-        pipe.zcard(rkey)
-        pipe.zadd(rkey, {f"{now}": now})
-        pipe.expire(rkey, 120)
-        results = pipe.execute()
-        count = int(results[1])
-        return count < self.max_per_minute
+    def _drop_idle(self, now: float) -> None:
+        idle = [k for k, hits in self._hits.items() if not hits or hits[-1] < now - 60.0]
+        for key in idle:
+            del self._hits[key]
 
-    def reset(self, key: str | None) -> None:
+    def reset(self, key: str | None = None) -> None:
         """Clear one key, or all keys when key is None."""
-        if self._redis is not None and key is not None:
-            try:
-                self._redis.delete(f"rl:{key}")
-            except Exception as e:  # noqa: BLE001
-                log.warning("rate_limiter_redis_reset_failed", extra={"error": str(e)})
         with self._lock:
             if key is None:
                 self._hits.clear()

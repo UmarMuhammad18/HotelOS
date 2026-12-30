@@ -1,0 +1,1 @@
+{"id":"/stay","name":"Your stay","short_name":"Your stay","description":"Requests, messages and your bill during your hotel stay.","start_url":"/stay","scope":"/","display":"standalone","orientation":"portrait","background_color":"#f5f4f8","theme_color":"#4a0c22","icons":[{"src":"/favicon.svg","sizes":"any","type":"image/svg+xml"}]}

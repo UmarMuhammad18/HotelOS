@@ -1,0 +1,9 @@
+.git
+**/node_modules
+**/dist
+**/.env
+**/*.db*
+**/.expo
+hotelos-mobile
+hotel_ai
+docs

@@ -72,9 +72,7 @@ def test_empty_actions_raises():
 
 def test_confidence_clamped():
     raw = {
-        "actions": [
-            {"department": "spa", "summary": "Book massage", "priority": "normal"}
-        ],
+        "actions": [{"department": "spa", "summary": "Book massage", "priority": "normal"}],
         "confidence": 1.5,
         "sentiment": "happy",
     }

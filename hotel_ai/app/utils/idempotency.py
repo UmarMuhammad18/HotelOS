@@ -1,35 +1,19 @@
-"""
-A tiny TTL cache for HTTP idempotency keys.
+"""Return the first answer again when a caller retries with the same key.
 
-Why a custom class instead of `functools.lru_cache`
----------------------------------------------------
-`lru_cache` has no time-based eviction — entries live forever. For
-idempotency keys we want bounded TTL (5 min by default) so a stale key
-from yesterday can't pin a Plan.
-
-This is process-local. For multi-worker / multi-replica deploys,
-substitute a Redis-backed implementation that exposes the same `get`
-and `put` interface — the routes module never touches storage details.
-
-Thread safety
--------------
-A single `threading.Lock` serialises all mutations. The critical sections
-are tiny (dict get/set + a list of keys for FIFO eviction) so contention
-is negligible at the request rates this service targets.
+Held in this process. A retry that lands on another replica is computed again.
 """
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections import OrderedDict
-from typing import Generic, Optional, TypeVar
-
-T = TypeVar("T")
+from collections.abc import Awaitable, Callable
 
 
-class IdempotencyCache(Generic[T]):
-    """Bounded, time-expiring key→value cache."""
+class IdempotencyCache[T]:
+    """Bounded cache whose entries expire."""
 
     def __init__(self, ttl_seconds: int = 300, max_entries: int = 10_000) -> None:
         if ttl_seconds <= 0:
@@ -39,15 +23,16 @@ class IdempotencyCache(Generic[T]):
         self._ttl = ttl_seconds
         self._max = max_entries
         self._lock = threading.Lock()
-        self._data: "OrderedDict[str, tuple[float, T]]" = OrderedDict()
+        self._data: OrderedDict[str, tuple[float, T]] = OrderedDict()
+        self._running: dict[str, asyncio.Task[T]] = {}
 
-    def get(self, key: str) -> Optional[T]:
+    def get(self, key: str) -> T | None:
         with self._lock:
             entry = self._data.get(key)
             if entry is None:
                 return None
-            ts, value = entry
-            if time.monotonic() - ts > self._ttl:
+            stored_at, value = entry
+            if time.monotonic() - stored_at > self._ttl:
                 del self._data[key]
                 return None
             return value
@@ -58,6 +43,30 @@ class IdempotencyCache(Generic[T]):
             self._data.move_to_end(key)
             while len(self._data) > self._max:
                 self._data.popitem(last=False)
+
+    async def get_or_run(self, key: str, build: Callable[[], Awaitable[T]]) -> T:
+        """Return the stored value, join a build already running, or start one.
+
+        The build is shielded: when the first caller disconnects, its retry
+        still gets the answer instead of dispatching the work twice.
+        """
+        cached = self.get(key)
+        if cached is not None:
+            return cached
+        task = self._running.get(key)
+        if task is None:
+
+            async def run() -> T:
+                try:
+                    value = await build()
+                    self.put(key, value)
+                    return value
+                finally:
+                    self._running.pop(key, None)
+
+            task = asyncio.create_task(run())
+            self._running[key] = task
+        return await asyncio.shield(task)
 
     def clear(self) -> None:
         with self._lock:

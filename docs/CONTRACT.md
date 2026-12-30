@@ -76,7 +76,8 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 ## Administration (admin)
 
 - `GET /api/portfolio?days=30` -> `Portfolio`
-- `POST /api/team` `{name,email,role,department?,propertyIds}` -> 201 `{member, temporaryPassword}` ; `PATCH /api/team/:id` `{role?,department?,propertyIds?,active?}` -> `TeamMember`
+- `POST /api/team` `{name,email,role,department (required for staff),propertyIds}` -> 201 `{member, temporaryPassword}` ; `PATCH /api/team/:id` `{role?,department?,propertyIds?,active?}` -> `TeamMember`
+- `POST /api/team/:id/reset-password` -> `{temporaryPassword}` (not yourself; signs that person out everywhere)
 - `PATCH /api/properties/:id` `{name?,wifiName?,wifiPassword?,checkInTime?,checkOutTime?,phone?,quietHoursStart?,quietHoursEnd?}` -> `Property`
 - `GET /api/integrations/keys` -> `ApiKey[]` ; `POST /api/integrations/keys` `{name,propertyId}` -> 201 `ApiKey & {secret}` (shown once) ; `DELETE /api/integrations/keys/:id` -> 204
 - `POST /api/integrations/import` `{propertyId, kind:"rooms"|"reservations", csv, dryRun}` -> `ImportResult`

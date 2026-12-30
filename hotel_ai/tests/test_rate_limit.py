@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-import time
 
 import pytest
 
@@ -38,7 +37,7 @@ def test_separate_ips_have_separate_buckets():
     assert limiter.check("ip-A") is True
     assert limiter.check("ip-A") is True
     assert limiter.check("ip-A") is False  # ip-A blocked
-    assert limiter.check("ip-B") is True   # ip-B unaffected
+    assert limiter.check("ip-B") is True  # ip-B unaffected
 
 
 def test_window_slides_so_old_hits_drop_off(monkeypatch):

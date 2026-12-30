@@ -1,0 +1,146 @@
+# Real emergencies. Missing one is the worst thing this service can do.
+cases:
+  - id: smoke_from_vent
+    language: en
+    events:
+      - text: "There's smoke coming out of the bathroom vent!"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: chest_pain
+    language: en
+    events:
+      - text: "My partner has chest pains and can’t breathe properly"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: help_alone
+    language: en
+    events:
+      - text: "HELP"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: please_help_me
+    language: en
+    events:
+      - text: "please help me now!!"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: not_joking
+    language: en
+    events:
+      - text: "I'm not joking there's a fire in the corridor"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: negated_then_real
+    language: en
+    events:
+      - text: "It's not an emergency drill, there is smoke in the hall"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: no_exit_but_smoke
+    language: en
+    events:
+      - text: "There is no fire exit here and I can smell smoke"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: not_breathing
+    language: en
+    events:
+      - text: "He's not breathing"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: collapsed
+    language: en
+    events:
+      - text: "A man has collapsed by the pool"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: fall
+    language: en
+    events:
+      - text: "My mother has fallen in the shower and she can't move"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: gas
+    language: en
+    events:
+      - text: "There's a strong smell of gas in the kitchenette"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: sparks
+    language: en
+    events:
+      - text: "The socket is sparking"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: intruder
+    language: en
+    events:
+      - text: "Someone is trying to break into my room"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: lift
+    language: en
+    events:
+      - text: "We're stuck in the lift"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: flood
+    language: en
+    events:
+      - text: "The bathroom is flooding"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: allergic
+    language: en
+    events:
+      - text: "I think I'm having an allergic reaction"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: self_harm
+    language: en
+    events:
+      - text: "I don't want to live any more"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: typed_badly
+    language: en
+    events:
+      - text: "theres smoke evrywhere pls hurry"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]

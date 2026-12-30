@@ -13,7 +13,7 @@ import type { Role } from './lib/types';
 const p = {
   MLayout: lazy(() => import('./marketing/Layout')), Home: lazy(() => import('./marketing/Home')), Pricing: lazy(() => import('./marketing/Pricing')),
   Demo: lazy(() => import('./marketing/Demo')), Security: lazy(() => import('./marketing/Security')), Privacy: lazy(() => import('./marketing/Privacy')),
-  SignIn: lazy(() => import('./auth/SignIn')), Shell: lazy(() => import('./app/Shell')),
+  NotFound: lazy(() => import('./marketing/NotFound')), SignIn: lazy(() => import('./auth/SignIn')), Shell: lazy(() => import('./app/Shell')),
   Today: lazy(() => import('./staff/Today')), Rooms: lazy(() => import('./staff/Rooms')), Tasks: lazy(() => import('./staff/Tasks')),
   Guests: lazy(() => import('./staff/Guests')), GuestPage: lazy(() => import('./staff/GuestPage')), Inbox: lazy(() => import('./staff/Inbox')), Handover: lazy(() => import('./staff/Handover')),
   Portfolio: lazy(() => import('./manage/Portfolio')), Insights: lazy(() => import('./manage/Insights')), Revenue: lazy(() => import('./manage/Revenue')),
@@ -35,7 +35,7 @@ createRoot(document.getElementById('root')!).render(
     <Routes>
       <Route element={<p.MLayout />}>
         <Route index element={<p.Home />} /><Route path="pricing" element={<p.Pricing />} /><Route path="demo" element={<p.Demo />} />
-        <Route path="security" element={<p.Security />} /><Route path="privacy" element={<p.Privacy />} />
+        <Route path="security" element={<p.Security />} /><Route path="*" element={<p.NotFound />} /><Route path="privacy" element={<p.Privacy />} />
       </Route>
       <Route path="sign-in" element={<p.SignIn />} />
       <Route path="app" element={<Allow roles={staff}><p.Shell /></Allow>}>
@@ -51,6 +51,6 @@ createRoot(document.getElementById('root')!).render(
         <Route index element={<p.GHome />} /><Route path="requests" element={<p.GRequests />} /><Route path="messages" element={<p.GMessages />} />
         <Route path="bill" element={<p.GBill />} /><Route path="offers" element={<p.GOffers />} /><Route path="details" element={<p.GStay />} />
       </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
+      
     </Routes></Suspense><Toaster /></BrowserRouter></QueryClientProvider></StrictMode>,
 );

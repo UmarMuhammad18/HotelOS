@@ -1,0 +1,30 @@
+# Render Blueprint: one service runs the API, the web app and the website.
+services:
+  - type: web
+    name: hotelos
+    runtime: docker
+    dockerfilePath: ./hotelos-api/Dockerfile
+    dockerContext: .
+    plan: starter            # a persistent disk needs a paid plan
+    healthCheckPath: /api/health
+    disk:
+      name: hotelos-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DATABASE_FILE
+        value: /data/hotelos.db
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEMO_MODE
+        value: "true"        # set to "false" for a real hotel, with its own database
+      - key: TRUST_PROXY
+        value: "1"
+      - key: PUBLIC_WEB_URL
+        sync: false          # e.g. https://hotelos.onrender.com
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: LEADS_WEBHOOK_URL
+        sync: false

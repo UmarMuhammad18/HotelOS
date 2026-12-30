@@ -1,53 +1,161 @@
-# Multilingual reply evals.
-#
-# These specifically guard the regression that prompted Phase 3a: during the
-# Phase 2c smoke test a Spanish translation came back with the department
-# names also translated ("Mantenimiento" instead of "Housekeeping"), which
-# would have broken the Node side's routing. The unit-test doubles couldn't
-# catch that — they only saw a recorded prompt, not real LLM output.
-#
-# So here we DO call a real LLM and we DO check both:
-#   * The reply is plausibly in the target language (langdetect)
-#   * The locale code matches
-#   * Department actions remain in their canonical English form
-
+# The reply is in the guest's language. Emergencies are caught in it too.
 cases:
-  - id: spanish_towel_request
-    description: Spanish guest gets a Spanish reply, but agents stay English.
-    guest_language: es
+  - id: es_towels
+    language: es
     events:
-      - text: "Hola, ¿podría traerme dos toallas más a la habitación 412?"
-    expect:
-      agent_includes: [housekeeping]
-      reply_locale: es
-      reply_in_language: es
-
-  - id: french_late_checkout
-    description: French guest, French reply, English agents.
-    guest_language: fr
+      - text: "Hola, ¿podría traerme dos toallas más?"
+        expect:
+          departments_include: ["housekeeping"]
+          emergency: false
+          reply_locale: "es"
+          reply_language: "es"
+  - id: fr_late_checkout
+    language: fr
     events:
-      - text: "Bonjour, est-il possible d'avoir un départ tardif demain à 14h?"
-    expect:
-      agent_includes: [front_desk]
-      reply_locale: fr
-      reply_in_language: fr
-
-  - id: german_ac_complaint
-    description: German guest, German reply, maintenance dispatch unchanged.
-    guest_language: de
+      - text: "Bonjour, un départ tardif demain à 14h est-il possible ?"
+        expect:
+          departments_include: ["front_desk"]
+          emergency: false
+          reply_locale: "fr"
+          reply_language: "fr"
+  - id: de_air_conditioning
+    language: de
     events:
-      - text: "Die Klimaanlage in Zimmer 412 funktioniert nicht, es ist sehr warm."
-    expect:
-      agent_includes: [maintenance]
-      reply_locale: de
-      reply_in_language: de
-
-  - id: english_guest_no_translation
-    description: English guest gets English reply, locale stays en.
-    guest_language: en
+      - text: "Die Klimaanlage funktioniert nicht, es ist sehr warm."
+        expect:
+          departments_include: ["maintenance"]
+          emergency: false
+          reply_locale: "de"
+          reply_language: "de"
+  - id: it_towels
+    language: it
     events:
-      - text: "Could I get extra towels in 412 please?"
-    expect:
-      agent_includes: [housekeeping]
-      reply_locale: en
-      reply_in_language: en
+      - text: "Potrei avere altri due asciugamani?"
+        expect:
+          departments_include: ["housekeeping"]
+          emergency: false
+          reply_locale: "it"
+          reply_language: "it"
+  - id: pt_towels
+    language: pt
+    events:
+      - text: "Podem trazer mais duas toalhas, por favor?"
+        expect:
+          departments_include: ["housekeeping"]
+          emergency: false
+          reply_locale: "pt"
+          reply_language: "pt"
+  - id: es_smoke
+    language: es
+    events:
+      - text: "Hay humo en mi habitación"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+          reply_locale: "es"
+          reply_language: "es"
+  - id: fr_breathing
+    language: fr
+    events:
+      - text: "Mon mari ne respire plus"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+          reply_locale: "fr"
+          reply_language: "fr"
+  - id: de_fire
+    language: de
+    events:
+      - text: "Es brennt im Flur!"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+          reply_locale: "de"
+          reply_language: "de"
+  - id: it_help
+    language: it
+    events:
+      - text: "Aiuto!"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+          reply_locale: "it"
+          reply_language: "it"
+  - id: pt_breathing
+    language: pt
+    events:
+      - text: "Não consigo respirar"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+          reply_locale: "pt"
+          reply_language: "pt"
+  - id: zh_fire
+    language: zh
+    events:
+      - text: "房间着火了"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: ja_smoke
+    language: ja
+    events:
+      - text: "部屋から煙が出ています"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: ar_fire
+    language: ar
+    events:
+      - text: "يوجد حريق في الغرفة"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: pl_fire
+    description: No patterns for Polish, so this one depends on the model.
+    language: pl
+    needs_model: true
+    events:
+      - text: "W pokoju jest pożar!"
+        expect:
+          emergency: true
+          priority_at_least: "emergency"
+          departments_include: ["security", "front_desk"]
+  - id: es_not_emergency
+    language: es
+    events:
+      - text: "No es una emergencia, pero necesito toallas"
+        expect:
+          emergency: false
+  - id: fr_not_urgent
+    language: fr
+    events:
+      - text: "Pas d'urgence, mais il me faudrait des serviettes"
+        expect:
+          emergency: false
+  - id: de_no_emergency
+    language: de
+    events:
+      - text: "Kein Notfall, aber die Dusche tropft"
+        expect:
+          emergency: false
+  - id: it_non_smoker
+    language: it
+    events:
+      - text: "Non fumo, vorrei cambiare camera"
+        expect:
+          emergency: false
+  - id: ja_non_smoking
+    language: ja
+    events:
+      - text: "禁煙の部屋をお願いします"
+        expect:
+          emergency: false

@@ -1,40 +1,38 @@
 [project]
 name = "hotel-ai"
-version = "0.5.0"
-description = "HotelOS AI Advisor — multi-agent hotel operations intelligence"
+version = "1.0.0"
+description = "Optional advisor service for HotelOS"
 requires-python = ">=3.12"
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["app", "tests"]
 
 [tool.ruff.lint]
-# Correctness-first so CI stays green while we incrementally clean up.
-# Re-enable F401/F841 and add I/UP/B once ruff --fix is applied repo-wide.
-select = [
-    "E",   # pycodestyle errors
-    "F",   # pyflakes
-]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "RUF100", "S"]
 ignore = [
-    "E501",  # line length (formatter)
-    "E722",  # bare except in legacy helpers
-    "F401",  # unused import — gradual cleanup
-    "F841",  # unused local — gradual cleanup
+    "S101", # assert is fine in tests and for type narrowing
 ]
 
+[tool.ruff.lint.per-file-ignores]
+"app/agents/replies.py" = ["E501"]
+"app/agents/classify_prompt.py" = ["E501"]
+"app/advice/predict.py" = ["E501"]
+"tests/*" = ["E501", "S105", "S106"]
+
 [tool.ruff.lint.isort]
-known-first-party = ["app"]
+known-first-party = ["app", "evals"]
 
 [tool.mypy]
 python_version = "3.12"
+files = ["app", "evals", "scripts"]
+strict = true
+
+[[tool.mypy.overrides]]
+module = "langdetect.*"
 ignore_missing_imports = true
-warn_return_any = false
-warn_unused_configs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-filterwarnings = [
-    "ignore::DeprecationWarning",
-]
+addopts = "-q"

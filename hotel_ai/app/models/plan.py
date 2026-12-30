@@ -10,18 +10,18 @@ and *which* memory updates Python already applied.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from enum import Enum
-from typing import Any
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
-class AgentEventType(str, Enum):
+class AgentEventType(StrEnum):
     THOUGHT = "thought"
     DECISION = "decision"
     EXECUTION = "execution"
@@ -42,6 +42,7 @@ class AgentEvent(BaseModel):
 
 class ToolCall(BaseModel):
     """Instruction for Node to invoke one of its tools.js functions."""
+
     tool: str
     args: dict[str, Any] = Field(default_factory=dict)
     broadcast_on_success: AgentEvent | None = None
@@ -49,6 +50,7 @@ class ToolCall(BaseModel):
 
 class MemoryUpdate(BaseModel):
     """Informational only — Python has already applied these."""
+
     op: str
     guest_id: str
     summary: str
@@ -56,6 +58,7 @@ class MemoryUpdate(BaseModel):
 
 class GuestReply(BaseModel):
     """The text to send back over the /chat WebSocket."""
+
     message: str
     locale: str = "en"
 
@@ -66,11 +69,12 @@ class Plan(BaseModel):
     priority: str = "normal"
     emergency: bool = False
 
-    # Smarter-routing additions (Phase 2)
-    # Confidence is the LLM's self-reported certainty in the classification
-    # (0.0–1.0). When below the triage threshold we set needs_human_triage.
+    # The model's own certainty, 0 to 1. None when rules produced the plan.
     confidence: float | None = None
+    # True when nobody could tell what the guest wants: a person should read it.
     needs_human_triage: bool = False
+    # "rules" when no model is configured, or it failed or ran out of time.
+    source: Literal["model", "rules"] = "rules"
 
     events: list[AgentEvent] = Field(default_factory=list)
     tool_calls: list[ToolCall] = Field(default_factory=list)

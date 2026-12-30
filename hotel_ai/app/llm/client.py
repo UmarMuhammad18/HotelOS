@@ -1,264 +1,270 @@
-"""
-Thin LLM client wrapper.
+"""Model providers over plain HTTP.
 
-Why wrap the SDK
-----------------
-1. Swap providers or models without touching agents.
-2. Single place to enforce timeouts, retries, JSON parsing.
-3. `FakeLLM` for tests so we don't hit the network.
+One small client covers Groq, Gemini and Anthropic, so the image carries no
+provider SDKs and every call obeys the request's time budget. Without a key
+`build_llm` returns None and the service answers from its rules.
 
-Agents call `LLMClient.classify_json(...)` or `LLMClient.reply_text(...)`;
-they never see raw SDK objects.
-
-Concurrency model
------------------
-The protocol is intentionally synchronous. Routes dispatch the
-orchestrator (which calls these clients) via `asyncio.to_thread` so the
-event loop is never blocked by an LLM round-trip. This keeps every
-agent, the orchestrator, and the test suite simple — only the routes
-layer cares about async concerns.
-
-Health-check
-------------
-Every client implements `ping()`, used by `/v1/health/deep`. The ping
-issues a tiny prompt and returns True if the provider responds without
-error. Use this in a load balancer healthcheck if you want to fail
-over when the LLM goes down.
+Model ids were checked against each provider's documentation on 2026-12-30:
+  https://console.groq.com/docs/models
+  https://ai.google.dev/gemini-api/docs/models
+  https://platform.claude.com/docs/en/about-claude/models/overview
 """
 
 from __future__ import annotations
 
 import copy
 import json
-from typing import Protocol
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Protocol
 
-from tenacity import retry, stop_after_attempt, wait_exponential
+import httpx
 
-from app.config import get_settings
+from app.config import Settings, get_settings
+from app.llm.deadline import remaining_seconds
 from app.llm.retry import RetryingLLMClient
 from app.utils.logging import get_logger
 
 log = get_logger(__name__)
 
-
-# Default model per provider. Override via LLM_MODEL env var.
-# - Groq: 70b is more reliable for strict-JSON than 8b. Both free-tier.
-# - Gemini: 2.0-flash is the current GA flash model.
-# - Anthropic: Claude Sonnet 4.6 is our quality target.
-_DEFAULT_MODELS = {
-    "groq": "llama-3.3-70b-versatile",
-    "gemini": "gemini-2.0-flash",
-    "anthropic": "claude-sonnet-4-6",
+# Small, fast models: the work is classification and short text.
+DEFAULT_MODELS = {
+    "groq": "openai/gpt-oss-20b",
+    "gemini": "gemini-3.5-flash-lite",
+    "anthropic": "claude-haiku-5-5",
 }
+_RULES_ONLY = {"fake", "rules", "none"}
+
+# Reasoning models count their reasoning against this limit.
+_MAX_OUTPUT_TOKENS = 2048
+_MAX_CALL_SECONDS = 15.0
+_FAILURES_BEFORE_PAUSE = 3
+_PAUSE_SECONDS = 30.0
+
+
+class ModelUnavailable(RuntimeError):
+    """The provider failed, refused the request or is paused after failures."""
 
 
 class LLMClient(Protocol):
-    def classify_json(self, system: str, user: str) -> dict: ...
+    def classify_json(self, system: str, user: str) -> dict[str, Any]: ...
     def reply_text(self, system: str, user: str) -> str: ...
     def ping(self) -> bool: ...
 
 
-def _extract_json(raw: str) -> dict:
-    """Best-effort JSON extraction — tolerate prose around the object."""
+def extract_json(raw: str) -> dict[str, Any]:
+    """Parse a JSON object, tolerating prose or code fences around it."""
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
     except json.JSONDecodeError:
         start, end = raw.find("{"), raw.rfind("}")
-        if start != -1 and end != -1:
-            return json.loads(raw[start : end + 1])
-        log.warning("llm_json_parse_failed", extra={"raw": raw[:500]})
-        raise
-
-
-# --- Anthropic ---------------------------------------------------------------
-
-
-class AnthropicLLM:
-    def __init__(self) -> None:
-        from anthropic import Anthropic
-
-        s = get_settings()
-        self._client = Anthropic(api_key=s.anthropic_api_key)
-        self._model = s.llm_model or _DEFAULT_MODELS["anthropic"]
-
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=8))
-    def _complete(self, system: str, user: str, max_tokens: int = 1024) -> str:
-        msg = self._client.messages.create(
-            model=self._model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
-        return "".join(block.text for block in msg.content if block.type == "text")
-
-    def classify_json(self, system: str, user: str) -> dict:
-        return _extract_json(self._complete(system=system, user=user))
-
-    def reply_text(self, system: str, user: str) -> str:
-        return self._complete(system=system, user=user)
-
-    def ping(self) -> bool:
+        if start == -1 or end <= start:
+            raise ValueError("no JSON object in model output") from None
         try:
-            self._complete(system="You are a healthcheck.", user="ping", max_tokens=8)
-            return True
-        except Exception as e:  # noqa: BLE001
-            log.warning("anthropic_ping_failed", extra={"error": str(e)})
-            return False
+            value = json.loads(raw[start : end + 1])
+        except json.JSONDecodeError:
+            raise ValueError("invalid JSON in model output") from None
+    if not isinstance(value, dict):
+        raise ValueError("model output is not a JSON object")
+    return value
 
 
-# --- Gemini ------------------------------------------------------------------
+# --- one request builder per provider ----------------------------------------
 
 
-class GeminiLLM:
-    def __init__(self) -> None:
-        import google.generativeai as genai
-
-        s = get_settings()
-        genai.configure(api_key=s.gemini_api_key)
-        self._genai = genai
-        self._model = s.llm_model or _DEFAULT_MODELS["gemini"]
-
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=8))
-    def _complete(self, system: str, user: str, json_mode: bool = False) -> str:
-        generation_config: dict = {}
-        if json_mode:
-            generation_config["response_mime_type"] = "application/json"
-        model = self._genai.GenerativeModel(
-            model_name=self._model,
-            system_instruction=system,
-            generation_config=generation_config or None,
-        )
-        response = model.generate_content(user)
-        return response.text or ""
-
-    def classify_json(self, system: str, user: str) -> dict:
-        raw = self._complete(system=system, user=user, json_mode=True)
-        return _extract_json(raw)
-
-    def reply_text(self, system: str, user: str) -> str:
-        return self._complete(system=system, user=user, json_mode=False)
-
-    def ping(self) -> bool:
-        try:
-            self._complete(system="You are a healthcheck.", user="ping")
-            return True
-        except Exception as e:  # noqa: BLE001
-            log.warning("gemini_ping_failed", extra={"error": str(e)})
-            return False
+@dataclass(frozen=True)
+class _Request:
+    url: str
+    headers: dict[str, str]
+    body: dict[str, Any]
+    read_text: Callable[[dict[str, Any]], str]
 
 
-# --- Groq --------------------------------------------------------------------
+def _groq(model: str, key: str, system: str, user: str, as_json: bool) -> _Request:
+    body: dict[str, Any] = {
+        "model": model,
+        "max_completion_tokens": _MAX_OUTPUT_TOKENS,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    if as_json:
+        body["response_format"] = {"type": "json_object"}
+    if model.startswith("openai/gpt-oss"):
+        body["reasoning_effort"] = "low"
+        body["include_reasoning"] = False
+    return _Request(
+        url="https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        body=body,
+        read_text=lambda data: data["choices"][0]["message"]["content"] or "",
+    )
 
 
-class GroqLLM:
-    """Groq-hosted Llama. Free-tier, fast, OpenAI-compatible."""
+def _gemini(model: str, key: str, system: str, user: str, as_json: bool) -> _Request:
+    config: dict[str, Any] = {"maxOutputTokens": _MAX_OUTPUT_TOKENS}
+    if as_json:
+        config["responseMimeType"] = "application/json"
+    return _Request(
+        url=f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": key},
+        body={
+            "system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": user}]}],
+            "generationConfig": config,
+        },
+        read_text=lambda data: "".join(
+            part.get("text", "")
+            for part in data["candidates"][0]["content"]["parts"]
+            if not part.get("thought")
+        ),
+    )
 
-    def __init__(self) -> None:
-        from groq import Groq
 
-        s = get_settings()
-        self._client = Groq(api_key=s.groq_api_key)
-        self._model = s.llm_model or _DEFAULT_MODELS["groq"]
+def _anthropic(model: str, key: str, system: str, user: str, as_json: bool) -> _Request:
+    body: dict[str, Any] = {
+        "model": model,
+        "max_tokens": _MAX_OUTPUT_TOKENS,
+        "system": system,
+        "messages": [{"role": "user", "content": user}],
+    }
+    # Haiku can answer without thinking. Larger current models always think, so
+    # ask them for as little as possible.
+    if model.startswith("claude-haiku"):
+        body["thinking"] = {"type": "disabled"}
+    else:
+        body["output_config"] = {"effort": "low"}
+    return _Request(
+        url="https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": key, "anthropic-version": "2026-10-21"},
+        body=body,
+        read_text=lambda data: "".join(
+            block["text"] for block in data["content"] if block["type"] == "text"
+        ),
+    )
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=8))
-    def _complete(
+
+_BUILDERS = {"groq": _groq, "gemini": _gemini, "anthropic": _anthropic}
+
+
+# --- client -------------------------------------------------------------------
+
+
+class HttpLLM:
+    """Calls one provider. After repeated failures it pauses before trying again,
+    so an outage does not cost every guest message the full time budget."""
+
+    def __init__(
         self,
-        system: str,
-        user: str,
-        json_mode: bool = False,
-        max_tokens: int = 1024,
-    ) -> str:
-        kwargs: dict = {
-            "model": self._model,
-            "max_tokens": max_tokens,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        }
-        if json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
-        completion = self._client.chat.completions.create(**kwargs)
-        return completion.choices[0].message.content or ""
+        provider: str,
+        model: str,
+        api_key: str,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.provider = provider
+        self.model = model
+        self._key = api_key
+        self._build = _BUILDERS[provider]
+        self._http = httpx.Client(transport=transport)
+        self._lock = threading.Lock()
+        self._failures = 0
+        self._paused_until = 0.0
 
-    def classify_json(self, system: str, user: str) -> dict:
-        raw = self._complete(system=system, user=user, json_mode=True)
-        return _extract_json(raw)
+    def classify_json(self, system: str, user: str) -> dict[str, Any]:
+        return extract_json(self._complete(system, user, as_json=True))
 
     def reply_text(self, system: str, user: str) -> str:
-        return self._complete(system=system, user=user, json_mode=False)
+        return self._complete(system, user, as_json=False)
 
     def ping(self) -> bool:
         try:
-            self._complete(
-                system="You are a healthcheck.",
-                user="ping",
-                max_tokens=8,
-            )
-            return True
-        except Exception as e:  # noqa: BLE001
-            log.warning("groq_ping_failed", extra={"error": str(e)})
+            self._complete("You are a health check. Reply with OK.", "ping", as_json=False)
+        except ModelUnavailable:
             return False
+        return True
 
+    def _complete(self, system: str, user: str, *, as_json: bool) -> str:
+        with self._lock:
+            if time.monotonic() < self._paused_until:
+                raise ModelUnavailable("paused after repeated failures")
 
-# --- FakeLLM (tests + offline) ----------------------------------------------
+        timeout = min(remaining_seconds(_MAX_CALL_SECONDS), _MAX_CALL_SECONDS)
+        if timeout <= 0.05:
+            raise ModelUnavailable("no time left")
+        request = self._build(self.model, self._key, system, user, as_json)
+        try:
+            response = self._http.post(
+                request.url, headers=request.headers, json=request.body, timeout=timeout
+            )
+        except httpx.HTTPError as error:
+            self._record_failure(type(error).__name__)
+            raise ModelUnavailable(type(error).__name__) from None
+        if response.status_code >= 400:
+            self._record_failure(f"http_{response.status_code}")
+            raise ModelUnavailable(f"http_{response.status_code}")
+
+        with self._lock:
+            self._failures = 0
+        try:
+            return request.read_text(response.json())
+        except (ValueError, KeyError, IndexError, TypeError):
+            # ValueError is what RetryingLLMClient treats as "ask again".
+            raise ValueError("unexpected response shape") from None
+
+    def _record_failure(self, reason: str) -> None:
+        with self._lock:
+            self._failures += 1
+            paused = self._failures >= _FAILURES_BEFORE_PAUSE
+            if paused:
+                self._failures = 0
+                self._paused_until = time.monotonic() + _PAUSE_SECONDS
+        log.warning(
+            "model_call_failed",
+            extra={"provider": self.provider, "reason": reason, "paused": paused},
+        )
 
 
 class FakeLLM:
-    """Deterministic stub for tests / local dev without API keys.
+    """Test double that returns copies of canned answers."""
 
-    Returns *deep copies* of canned responses so test fixtures aren't
-    mutated through repeated calls.
-    """
-
-    def __init__(self, canned: dict | None = None, text: str = "ok") -> None:
+    def __init__(self, canned: dict[str, Any] | None = None, text: str = "ok") -> None:
         self._canned = canned or {}
         self._text = text
 
-    def classify_json(self, system: str, user: str) -> dict:  # noqa: ARG002
+    def classify_json(self, system: str, user: str) -> dict[str, Any]:
         return copy.deepcopy(self._canned)
 
-    def reply_text(self, system: str, user: str) -> str:  # noqa: ARG002
+    def reply_text(self, system: str, user: str) -> str:
         return self._text
 
     def ping(self) -> bool:
         return True
 
 
-# --- factory -----------------------------------------------------------------
+def build_llm(settings: Settings | None = None) -> LLMClient | None:
+    """Return a client for the configured provider, or None for rules only."""
+    s = settings or get_settings()
+    keys = {"groq": s.groq_api_key, "gemini": s.gemini_api_key, "anthropic": s.anthropic_api_key}
+    provider = s.llm_provider.strip().lower()
 
+    if provider in _RULES_ONLY:
+        log.info("rules_only", extra={"reason": "configured"})
+        return None
+    if not provider:
+        provider = next((name for name, key in keys.items() if key.strip()), "")
+        if not provider:
+            log.info("rules_only", extra={"reason": "no_api_key"})
+            return None
+    if provider not in keys:
+        log.warning("rules_only", extra={"reason": "unknown_provider"})
+        return None
+    if not keys[provider].strip():
+        log.warning("rules_only", extra={"reason": "no_api_key", "provider": provider})
+        return None
 
-def build_llm() -> LLMClient:
-    s = get_settings()
-    provider = (s.llm_provider or "").strip().lower()
-
-    if provider == "groq":
-        if not s.groq_api_key:
-            log.warning("llm_provider_groq_but_no_key_using_fake")
-            return FakeLLM()
-        return RetryingLLMClient(GroqLLM())
-    if provider == "gemini":
-        if not s.gemini_api_key:
-            log.warning("llm_provider_gemini_but_no_key_using_fake")
-            return FakeLLM()
-        return RetryingLLMClient(GeminiLLM())
-    if provider == "anthropic":
-        if not s.anthropic_api_key:
-            log.warning("llm_provider_anthropic_but_no_key_using_fake")
-            return FakeLLM()
-        return RetryingLLMClient(AnthropicLLM())
-    if provider == "fake":
-        return FakeLLM()
-
-    # Auto-detect.
-    if s.groq_api_key:
-        log.info("llm_autoselect_groq")
-        return RetryingLLMClient(GroqLLM())
-    if s.gemini_api_key:
-        log.info("llm_autoselect_gemini")
-        return RetryingLLMClient(GeminiLLM())
-    if s.anthropic_api_key:
-        log.info("llm_autoselect_anthropic")
-        return RetryingLLMClient(AnthropicLLM())
-    log.warning("no_llm_key_using_fake_llm")
-    return FakeLLM()
+    model = s.llm_model.strip() or DEFAULT_MODELS[provider]
+    log.info("model_configured", extra={"provider": provider, "model": model})
+    return RetryingLLMClient(HttpLLM(provider, model, keys[provider].strip()))

@@ -1,17 +1,12 @@
-"""HTTP request/response schemas for the advisor service."""
+"""Request and response bodies. Documented in docs/CONTRACT.md."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.models import (
-    GuestProfile,
-    HotelEvent,
-    Plan,
-    StayContext,
-)
+from app.models import GuestProfile, HotelEvent, Plan, StayContext
 
 
 class AdviseRequest(BaseModel):
@@ -19,29 +14,21 @@ class AdviseRequest(BaseModel):
     stay: StayContext
 
 
-class AdviseResponse(BaseModel):
+class PlanResponse(BaseModel):
     plan: Plan
 
 
-class TaskStatusAdviseRequest(BaseModel):
-    task_id: str
-    status: str
+class TaskStatusRequest(BaseModel):
+    task_id: str = Field(max_length=200)
+    status: Literal["pending", "assigned", "in_progress", "completed", "cancelled"]
     stay: StayContext
     note: str | None = None
 
 
-class TaskStatusAdviseResponse(BaseModel):
-    plan: Plan
-
-
-class EmergencyAdviseRequest(BaseModel):
+class EmergencyRequest(BaseModel):
     stay: StayContext
-    source: str
-    details: str
-
-
-class EmergencyAdviseResponse(BaseModel):
-    plan: Plan
+    source: str = Field(max_length=200)
+    details: str = ""
 
 
 class UpsertGuestRequest(BaseModel):
@@ -53,61 +40,18 @@ class GuestMemoryResponse(BaseModel):
 
 
 class ForgetGuestResponse(BaseModel):
-    """Result of a GDPR right-to-erasure request."""
     guest_id: str
-    deleted: bool   # False if the guest had no profile to delete
+    deleted: bool
 
 
-class StaySummaryResponse(BaseModel):
-    """Deterministic one-paragraph summary of what we know about the guest."""
-    guest_id: str
-    summary: str
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    version: str
+    ts: int
 
 
 class DeepHealthResponse(BaseModel):
-    """`/v1/health/deep` — also pings the LLM provider."""
-    status: str          # "ok" | "degraded"
+    status: Literal["ok", "degraded"]
+    mode: Literal["model", "rules"]
     llm_reachable: bool
     timestamp: int
-
-
-class WebhookTestResponse(BaseModel):
-    """`/v1/webhooks/test` — confirms Node→Python connectivity + auth."""
-    received: bool
-    echo: str
-
-
-# --- Phase 3 -----------------------------------------------------------------
-
-
-class MemoryDiffResponse(BaseModel):
-    """Preferences that learning would (or did) materialise."""
-    guest_id: str
-    learned: dict[str, Any] = Field(default_factory=dict)
-    message: str = ""
-
-
-class LearnPreferencesResponse(BaseModel):
-    """Result of running preference learning and writing to the profile."""
-    guest_id: str
-    learned: dict[str, Any] = Field(default_factory=dict)
-    profile: GuestProfile | None = None
-
-
-class ProactiveTask(BaseModel):
-    department: str
-    summary: str
-    details: str
-
-
-class ProactiveCheckinResponse(BaseModel):
-    """Suggested pre-arrival tasks from known preferences."""
-    guest_id: str
-    tasks: list[ProactiveTask] = Field(default_factory=list)
-
-
-class StayCompleteResponse(BaseModel):
-    """Checkout / stay-complete: learn preferences + final summary."""
-    guest_id: str
-    summary: str
-    learned: dict[str, Any] = Field(default_factory=dict)

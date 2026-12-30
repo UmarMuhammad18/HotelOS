@@ -35,6 +35,10 @@ export function Field({ label, hint, error, children }: { label: string; hint?: 
   );
 }
 
+/** The H-shaped mark, matching the favicon. */
+export function Mark({ size = 24 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--claret)" /><g fill="var(--blush)"><rect x="7" y="6" width="4.5" height="20" /><rect x="20.5" y="6" width="4.5" height="20" /><rect x="13.75" y="13.75" width="4.5" height="4.5" /></g></svg>;
+}
 export function PageHead({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) {
   return <header className="page-head"><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{children && <div className="page-head__actions">{children}</div>}</header>;
 }
@@ -80,11 +84,14 @@ let push: (t: Omit<ToastItem, 'id'>) => void = () => {};
 export const toast = Object.assign((text: string, action?: ToastItem['action']) => push({ text, action }), { error: (e: unknown) => push({ text: e instanceof Error ? e.message : String(e), bad: true }) });
 export function Toaster() {
   const [items, set] = useState<ToastItem[]>([]);
+  const box = useRef<HTMLDivElement>(null);
+  // Re-showing the popover lifts it above any dialog opened since.
+  useEffect(() => { const el = box.current; if (!el?.showPopover) return; if (el.matches(':popover-open')) el.hidePopover(); if (items.length) el.showPopover(); }, [items]);
   useEffect(() => {
     push = (t) => { const id = Date.now() + Math.random(); set((s) => [...s.slice(-2), { ...t, id }]); setTimeout(() => set((s) => s.filter((x) => x.id !== id)), t.action || t.bad ? 7000 : 4000); };
     return () => { push = () => {}; };
   }, []);
-  return <div className="toasts" role="status" aria-live="polite">{items.map((t) => <div key={t.id} className={cls('toast', t.bad && 'toast--bad')}><span>{t.text}</span>{t.action && <button onClick={() => { t.action!.run(); set((s) => s.filter((x) => x.id !== t.id)); }}>{t.action.label}</button>}</div>)}</div>;
+  return <div ref={box} popover="manual" className="toasts" role="status" aria-live="polite">{items.map((t) => <div key={t.id} className={cls('toast', t.bad && 'toast--bad')}><span>{t.text}</span>{t.action && <button onClick={() => { t.action!.run(); set((s) => s.filter((x) => x.id !== t.id)); }}>{t.action.label}</button>}</div>)}</div>;
 }
 
 export type RoomState = 'ready' | 'occupied' | 'dirty' | 'cleaning' | 'ooo';

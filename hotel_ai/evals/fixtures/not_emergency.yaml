@@ -1,0 +1,109 @@
+# Wording that sounds alarming but is not. Sending security for these
+# teaches staff to ignore the alert.
+cases:
+  - id: help_with_checkout
+    language: en
+    events:
+      - text: "Can you help me with a late check-out?"
+        expect:
+          emergency: false
+          departments_include: ["front_desk"]
+          departments_exclude: ["security"]
+  - id: help_with_bags
+    language: en
+    events:
+      - text: "Could someone help with my bags?"
+        expect:
+          emergency: false
+          departments_include: ["concierge"]
+  - id: no_smoke
+    language: en
+    events:
+      - text: "There's no smoke, but the detector light is red"
+        expect:
+          emergency: false
+  - id: not_an_emergency
+    language: en
+    events:
+      - text: "It's not an emergency, but the tap is dripping"
+        expect:
+          emergency: false
+          departments_include: ["maintenance"]
+  - id: dying_for_coffee
+    language: en
+    events:
+      - text: "I'm dying for a coffee, could someone bring an espresso?"
+        expect:
+          emergency: false
+          departments_include: ["food_beverage"]
+  - id: smoke_on_balcony
+    language: en
+    events:
+      - text: "Can I smoke on the balcony?"
+        expect:
+          emergency: false
+  - id: smoking_room
+    language: en
+    events:
+      - text: "We booked a non-smoking room"
+        expect:
+          emergency: false
+  - id: fireplace
+    language: en
+    events:
+      - text: "How do we light the fireplace in the lounge?"
+        expect:
+          emergency: false
+  - id: fireworks
+    language: en
+    events:
+      - text: "What time do the fireworks start?"
+        expect:
+          emergency: false
+  - id: smoked_salmon
+    language: en
+    events:
+      - text: "Smoked salmon and eggs for breakfast please"
+        expect:
+          emergency: false
+          departments_include: ["food_beverage"]
+  - id: in_case_of_fire
+    language: en
+    events:
+      - text: "Where do we go in case of fire?"
+        expect:
+          emergency: false
+  - id: chirping_detector
+    language: en
+    events:
+      - text: "The smoke detector battery keeps chirping"
+        expect:
+          emergency: false
+  - id: move_wardrobe
+    language: en
+    events:
+      - text: "I can't move the wardrobe"
+        expect:
+          emergency: false
+  - id: fallen_towel
+    language: en
+    events:
+      - text: "My towel has fallen behind the bath"
+        expect:
+          emergency: false
+          departments_include: ["housekeeping"]
+  - id: cold_soup
+    language: en
+    events:
+      - text: "The soup is cold, can you redo it?"
+        expect:
+          emergency: false
+          departments_include: ["food_beverage"]
+          priority_at_most: "high"
+  - id: sparkling_water
+    language: en
+    events:
+      - text: "A bottle of sparkling water please"
+        expect:
+          emergency: false
+          departments_include: ["food_beverage"]
