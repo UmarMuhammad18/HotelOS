@@ -89,7 +89,10 @@ test('check-in and check-out', async () => {
   const inside = check(ok(await staff.post(`/stays/${stay.id}/check-in`, { roomId: free.id })), 'Stay');
   assert.equal(inside.status, 'in_house'); assert.ok(inside.balanceMinor > 0);
   const due = await staff.post(`/stays/${stay.id}/check-out`); assert.equal(due.status, 409); assert.equal(due.data.error.code, 'balance_due');
-  const out = check(ok(await staff.post(`/stays/${stay.id}/check-out`, { force: true })), 'Stay'); assert.equal(out.status, 'departed');
+  // Housekeeping may not wave through an unpaid bill, or read it. Managers may.
+  assert.equal((await staff.post(`/stays/${stay.id}/check-out`, { force: true })).status, 403);
+  assert.equal((await staff.get(`/stays/${stay.id}/folio`)).status, 403);
+  const out = check(ok(await manager.post(`/stays/${stay.id}/check-out`, { force: true })), 'Stay'); assert.equal(out.status, 'departed');
   const room = ok(await staff.get(`/rooms/${free.id}`)); assert.equal(room.occupied, false); assert.equal(room.housekeeping, 'dirty');
   assert.ok(room.tasks.some((t) => /^Turn over/.test(t.title) && t.source === 'system'));
 });

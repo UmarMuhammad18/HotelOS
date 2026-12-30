@@ -27,7 +27,7 @@ const REQUESTS = [
   { w: 2, issue: 'bill', dep: 'front_desk', title: 'Question about the bill', guest: 'Question about the bill', dur: 18, at: [8, 20], says: ['Could I have a VAT receipt for my stay please', 'Can we split the bill between two cards?'] },
   { w: 2, issue: 'noise', dep: 'security', title: 'Noise complaint', guest: 'Noise nearby', pri: 'high', dur: 15, at: [21, 23.8], says: ['The room next door is being very loud', 'There is a group shouting in the corridor and we have a child asleep'] },
   { w: 2, issue: 'spa', dep: 'spa', spa: true, title: 'Book a spa treatment', guest: 'Spa booking', dur: 28, at: [9, 18], says: ['Do you have a massage slot free tomorrow afternoon?', 'I would like to book a facial for Saturday please'] },
-  { w: 1, issue: 'complaint', dep: 'guest_relations', title: 'Speak to an unhappy guest', guest: 'Speak to a manager', pri: 'high', dur: 27, at: [9, 20], says: ['We waited over an hour for our room yesterday and nobody apologised. I would like to speak to a manager.', 'This is the second time I have asked about the noise from the bar. Not happy.'] },
+  { w: 1, issue: 'complaint', dep: 'guest_relations', title: 'Speak to an unhappy guest', guest: 'Speak to a manager', pri: 'high', dur: 16, at: [9, 20], says: ['We waited over an hour for our room yesterday and nobody apologised. I would like to speak to a manager.', 'This is the second time I have asked about the noise from the bar. Not happy.'] },
 ];
 const EMERGENCIES = [
   ['medical', 'security', 'Medical emergency', 'My husband has collapsed in the bathroom, please send someone'], ['smoke', 'security', 'Smoke reported', 'There is a strong smell of smoke in the corridor outside our room'],

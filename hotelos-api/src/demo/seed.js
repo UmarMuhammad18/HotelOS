@@ -332,7 +332,7 @@ function seed(ctx, now = new Date()) {
           const again = t.done + R.between(1.5, 9) * HOUR;
           if (again < Math.min(s.leaves - HOUR, nowMs - 2 * HOUR)) {
             const second = schedule(make(q, s, again, R.pick(['It has stopped working again', 'Same problem again I am afraid', 'This is still not right']), { pri: 'high', repeatOf: t, source: 'guest' }), R.around(24 * pace(again, 'maintenance'), 0.35));
-            schedule(addTask({ dep: 'guest_relations', issue: 'follow_up', title: 'Check in with this guest: repeat problem', pri: 'high', stay: s, room: s.room, created: again + 1000, source: 'ai', text: `${q.title} was reported twice within 24 hours.` }), R.around(23, 0.3));
+            schedule(addTask({ dep: 'guest_relations', issue: 'follow_up', title: 'Check in with this guest: repeat problem', pri: 'high', stay: s, room: s.room, created: again + 1000, source: 'ai', text: `${q.title} was reported twice within 24 hours.` }), R.around(14, 0.3));
             if (second.status !== 'done') { second.status = 'done'; second.done = nowMs - 5 * 60_000; }
           }
         }
@@ -450,7 +450,8 @@ function seed(ctx, now = new Date()) {
     REVIEWS[h.id].forEach(([rating, comment, source, response], i) => {
       const s = recent[Math.floor(recent.length * (i / REVIEWS[h.id].length) ** 1.5)]; if (!s) return; // more of them lately
       const created = Math.min(s.leaves + R.between(0.4, 2.5) * DAY, nowMs - R.between(1, 5) * HOUR);
-      const answered = response && nowMs - created > 1.4 * DAY ? created + R.between(0.4, 1.2) * DAY : null;
+      const reply = at(addDays(localDate(new Date(created), TZ), 1), R.between(9.2, 17.5)); // office hours, the next day
+      const answered = response && reply < nowMs - HOUR ? reply : null;
       db.insert('reviews', { id: id('rev'), property_id: h.id, stay_id: s.id, guest_name: `${s.guest.first} ${s.guest.last}`, rating, comment, source, response: answered ? response : null, responded_at: answered ? iso(answered) : null, created_at: iso(created) });
       if (answered) db.insert('audit', { id: id('aud'), org_id: ORG, property_id: h.id, actor: h.id === 'prp_edinburgh' ? 'Isobel Cairns' : 'Tom Whitfield', action: 'review.replied', target: `Review from ${s.guest.first} ${s.guest.last}`, detail: `${rating} out of 5`, created_at: iso(answered) });
     });

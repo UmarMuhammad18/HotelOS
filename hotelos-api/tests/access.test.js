@@ -49,7 +49,7 @@ test('an id from another hotel is not found, for reads and writes', async () => 
   const before = JSON.stringify(ctx.db.get('SELECT * FROM tasks WHERE id = ?', bath.task));
   const calls = [
     staff.get(`/rooms/${bath.room}`), staff.patch(`/rooms/${bath.room}`, { housekeeping: 'dirty' }), staff.get(`/tasks/${bath.task}`), staff.patch(`/tasks/${bath.task}`, { status: 'done' }), staff.post(`/tasks/${bath.task}/notes`, { text: 'x' }),
-    staff.get(`/guests/${bath.guest}`), staff.patch(`/guests/${bath.guest}`, { vip: true }), staff.post(`/stays/${bath.stay}/check-out`, { force: true }), staff.get(`/inbox/${bath.stay}`), staff.post(`/inbox/${bath.stay}`, { text: 'x' }), staff.post(`/handover/${bath.handover}/acknowledge`),
+    staff.get(`/guests/${bath.guest}`), staff.patch(`/guests/${bath.guest}`, { vip: true }), staff.post(`/stays/${bath.stay}/check-out`), staff.get(`/inbox/${bath.stay}`), staff.post(`/inbox/${bath.stay}`, { text: 'x' }), staff.post(`/handover/${bath.handover}/acknowledge`),
     staff.post('/tasks', { title: 'x', department: 'spa', roomId: bath.room }), staff.post('/tasks', { title: 'x', department: 'spa', guestId: bath.guest }), staff.post('/emergency', { roomId: bath.room, details: 'x' }),
     manager.post(`/reviews/${bath.review}/respond`, { response: 'x' }), manager.post(`/revenue/suggestions/${rate}/accept`), rival.get('/guests/gst_demo_james'), rival.get('/guests/gst_demo_james/export'), rival.del('/guests/gst_demo_james/personal-data'), rival.patch('/properties/prp_london', { name: 'Mine' }), rival.patch('/team/usr_demo_manager', { active: false }),
   ];

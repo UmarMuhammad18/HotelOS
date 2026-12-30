@@ -55,7 +55,7 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 - `GET /api/guests/:id` -> `GuestDetail`
 - `PATCH /api/guests/:id` `{vip?, preferences?, notes?, accessibility?}` -> `GuestDetail`
 - `POST /api/stays/:id/check-in` `{roomId}` -> `Stay` ; `POST /api/stays/:id/check-out` -> `Stay` (room becomes vacant + dirty, a turnover task is created; 409 `balance_due` if folio is unpaid unless `{force:true}`)
-- `GET /api/stays/:id/folio` -> `Folio` ; `POST /api/stays/:id/payments` `{amountMinor, method:"card"|"cash"|"transfer", reference?}` -> 201 `Folio` (front desk staff, managers, admins; records a payment taken at the desk, never more than the balance: 409 `more_than_due` or `nothing_to_pay`; `reference` is printed on the bill; audited). A 409 `balance_due` for an early departure shortens the bill as described under Guest portal
+- `GET /api/stays/:id/folio` -> `Folio` ; `POST /api/stays/:id/payments` `{amountMinor, method:"card"|"cash"|"transfer", reference?}` -> 201 `Folio` (both: front desk staff, managers, admins only, as is checking out with `force`; records a payment taken at the desk, never more than the balance: 409 `more_than_due` or `nothing_to_pay`; `reference` is printed on the bill; audited). A 409 `balance_due` for an early departure shortens the bill as described under Guest portal
 - `GET /api/inbox` -> `Thread[]` ; `GET /api/inbox/:stayId` -> `{thread: Thread, messages: Message[]}` (marks read)
 - `POST /api/inbox/:stayId` `{text}` -> 201 `Message`
 - `GET /api/suggestions?status=pending` -> `Suggestion[]` ; `POST /api/suggestions/:id/accept` -> `{suggestion, task}` ; `POST /api/suggestions/:id/dismiss` -> `{suggestion}`
