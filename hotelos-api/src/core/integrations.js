@@ -78,7 +78,7 @@ module.exports = (ctx) => {
         bookingRef: within(r.bookingRef, 40, 'Booking reference'), firstName: within(firstName || 'Guest', 80, 'First name'), lastName: within(lastName, 80, 'Last name'),
         checkIn: readDate(r.checkIn, 'Check-in'), checkOut: readDate(r.checkOut, 'Check-out'),
       };
-      if (r.email) { if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email)) throw E.invalid(`Email "${r.email}" is not valid.`); input.email = within(r.email.toLowerCase(), 254, 'Email'); }
+      if (r.email) { within(r.email, 254, 'Email'); if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email)) throw E.invalid(`Email "${r.email}" is not valid.`); input.email = r.email.toLowerCase(); }
       if (r.phone) input.phone = within(r.phone, 40, 'Phone');
       if (r.roomNumber) input.roomNumber = r.roomNumber;
       if (r.roomType) input.roomType = readType(r.roomType);
@@ -121,7 +121,7 @@ module.exports = (ctx) => {
           if (created) result.created += 1; else result.updated += 1;
         } catch (err) {
           if (!(err instanceof E.ApiError)) throw err;
-          if (result.errors.length < 200) result.errors.push({ line, message: err.message });
+          if (result.errors.length < 200) result.errors.push({ line, message: err.message.slice(0, 280) });
         }
       }
       return result;

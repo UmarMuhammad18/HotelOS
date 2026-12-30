@@ -3,6 +3,7 @@ const { Router } = require('express');
 const E = require('../lib/errors');
 const { ok, created } = require('../lib/http');
 const { read, str, email, int, oneOf } = require('../lib/validate');
+const { network } = require('../lib/rateLimit');
 const { newId } = require('../lib/ids');
 const { iso } = require('../lib/time');
 
@@ -16,15 +17,21 @@ module.exports = (ctx) => {
   r.get('/health', ok(() => { db.get('SELECT 1'); return { status: 'ok', version: config.version, uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000) }; }));
   r.get('/config', ok(() => ({ demoMode: config.demoMode, paymentsEnabled: ctx.payments.enabled, aiProvider: ctx.advisor.enabled ? 'advisor' : 'rules' })));
 
-  /** Only failed attempts count, so a busy hotel on one address is never locked out by people signing in. */
+  /**
+   * Every attempt is counted before the answer is known, so guesses sent at the same moment cannot slip through, and taken back when it
+   * is right. The tight limit is per person and address: a stranger who knows an email cannot lock its owner out.
+   */
   async function guarded(req, account, attempt, message) {
-    const ip = `login:ip:${req.ip}`; const who = `login:who:${account}`;
+    const from = network(req.ip);
+    const ip = `login:ip:${from}`; const who = `login:who:${account}:${from}`; const all = `login:all:${account}`;
     const wait = 'Too many attempts. Wait 15 minutes and try again.';
     ctx.limiter.check(ip, 40, QUARTER, wait);
     ctx.limiter.check(who, 10, QUARTER, wait);
+    ctx.limiter.check(all, 200, QUARTER, wait);
+    for (const key of [ip, who, all]) ctx.limiter.fail(key, QUARTER);
     const result = await attempt();
-    if (!result) { ctx.limiter.fail(ip, QUARTER); ctx.limiter.fail(who, QUARTER); throw E.unauthorised(message, 'wrong_details'); }
-    ctx.limiter.clear(who);
+    if (!result) throw E.unauthorised(message, 'wrong_details');
+    ctx.limiter.clear(who); ctx.limiter.refund(ip); ctx.limiter.refund(all);
     return result;
   }
   r.post('/auth/login', ok(async (req) => {
@@ -47,7 +54,7 @@ module.exports = (ctx) => {
   r.post('/leads', created((req) => {
     // Bots fill in every field. People never see this one.
     if (typeof req.body?.website === 'string' && req.body.website.trim()) return { id: newId('led') };
-    ctx.limiter.take(`leads:${req.ip}`, 5, HOUR, 'You have already sent a few requests. We will be in touch, or try again in an hour.');
+    ctx.limiter.take(`leads:${network(req.ip)}`, 5, HOUR, 'You have already sent a few requests. We will be in touch, or try again in an hour.');
     const b = read(req.body, {
       name: str('your name', { max: 120 }), email: email('your email address'), company: str('your hotel or company', { max: 160 }),
       rooms: int('number of rooms', { min: 1, max: 1_000_000, nullable: true }), message: str('your message', { max: 3000, nullable: true }),

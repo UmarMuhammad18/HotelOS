@@ -57,7 +57,7 @@ docker run -p 8080:8080 -v hotelos:/data -e JWT_SECRET="$(openssl rand -base64 4
 | `SESSION_HOURS` | `24` | How long staff stay signed in. |
 | `DEMO_MODE` | `false` | Adds Aldermoor Hotels with public passwords. Demo accounts stop working when it is off. |
 | `SIMULATION` | `true` | Small live events. Demo mode only. |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | none | Set both, and `PUBLIC_WEB_URL`, or neither. Without them guests are asked to pay at the desk. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | none | Set both, and `PUBLIC_WEB_URL`, or neither. Without them guests are asked to pay at the desk. Send these events to `/api/stripe/webhook`: `checkout.session.completed`, `.expired`, `.async_payment_succeeded` and `.async_payment_failed`. |
 | `PUSH_ENABLED` | `true` | Phone notifications through Expo. |
 | `PYTHON_ADVISOR_URL`, `PYTHON_ADVISOR_TOKEN` | none | Optional `hotel_ai` service. |
 | `PYTHON_ADVISOR_TIMEOUT_MS` | `2500` | After this the built-in rules answer. |
@@ -71,7 +71,7 @@ All under `/api`, JSON, with `Authorization: Bearer <token>`. Staff calls take `
 |---|---|---|
 | Public | `/health` `/config` `/auth/login` `/auth/guest` `/auth/demo` `/leads` | Anyone |
 | Session | `/me` `/me/password` `/me/push-token` | Signed in |
-| Operations | `/overview` `/rooms` `/tasks` `/staff` `/guests` `/stays/:id/check-in` `/stays/:id/check-out` `/inbox` `/suggestions` `/handover` `/notifications` `/activity` `/assistant` `/emergency` | Staff, managers, admins |
+| Operations | `/overview` `/rooms` `/tasks` `/staff` `/guests` `/stays/:id/check-in` `/stays/:id/check-out` `/stays/:id/folio` `/stays/:id/payments` `/inbox` `/suggestions` `/handover` `/notifications` `/activity` `/assistant` `/emergency` | Staff, managers, admins |
 | Management | `/insights` `/revenue` `/reviews` `/audit` `/team` (read) | Managers, admins |
 | Administration | `/portfolio` `/team` `/team/:id/reset-password` `/properties/:id` `/integrations/*` `/guests/:id/export` `/guests/:id/personal-data` `/demo/*` | Admins |
 | Guest portal | `/guest/*` | The guest, for their own stay |
@@ -130,7 +130,7 @@ Columns can be in any order. Capitals, spaces, dashes and underscores in the hea
 
 - Every query is limited to one hotel, and accounts are re-checked on every request. A password change signs out other devices. Deactivating someone ends their session at once.
 - A guest link closes at the end of the day after checkout.
-- Sign-in allows 10 wrong attempts per account and 40 per address in 15 minutes.
+- Sign-in allows, in 15 minutes, 10 wrong attempts per account from one address, 40 per address, and 200 per account from everywhere. A temporary password opens nothing until it is changed.
 - Passwords are hashed with bcrypt and API keys with SHA-256. Neither can be read back.
 - Erasing a guest removes the person and keeps nights, revenue and timings. Backups made earlier still hold the data, so delete old ones on a schedule.
 - Card details never reach this server. Amounts come from the folio, never from the browser.

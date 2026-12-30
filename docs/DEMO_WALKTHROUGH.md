@@ -2,7 +2,7 @@
 
 About ten minutes. The story: one request, followed from the guest's phone to the group office.
 
-**Before you start.** Open the demo, sign in as group administrator, and use **Settings > Reset demo data**. Then open two windows side by side: the manager in a normal window, the guest in a private one (or on your own phone). Demo data also refreshes itself overnight, so do not save anything you need in it.
+**Before you start.** Use a private copy of the demo ([why](DEPLOY.md)). Open it, sign in as group administrator, and use **Settings > Reset demo data**. Then open two windows side by side: the manager in a normal window, the guest in a private one (or on your own phone). Demo data also refreshes itself overnight, so do not save anything you need in it.
 
 1. **Ask first.** "What happens today when a guest says the air conditioning is broken?" Let them describe it. You will come back to their answer.
 2. **The guest (2 min).** As James Harrington, open Messages and send "The air conditioning isn't working". Point out that it opens in a browser with a booking reference, with nothing to install.

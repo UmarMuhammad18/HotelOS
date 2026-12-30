@@ -15,6 +15,7 @@ before(async () => {
   // A second organisation in the same database.
   const made = await createOrg(ctx, { org: 'Rival Hotels', property: 'Rival One', city: 'Leeds', currency: 'EUR', timezone: 'Europe/Paris', adminName: 'Rita', adminEmail: 'rita@rival.example' });
   rivalProperty = made.propertyId;
+  ctx.db.run('UPDATE users SET must_change_password = 0 WHERE email = ?', made.email);
   rival = app.client((await app.request('POST', '/api/auth/login', { body: { email: made.email, password: made.temporaryPassword } })).data.token);
   const stay = ctx.db.get("SELECT s.booking_ref, g.last_name, s.id FROM stays s JOIN guests g ON g.id = s.guest_id WHERE s.property_id = 'prp_london' AND s.status = 'in_house' AND s.id != 'sty_demo_james' LIMIT 1");
   other = { id: stay.id, api: app.client((await app.request('POST', '/api/auth/guest', { body: { bookingRef: stay.booking_ref, lastName: stay.last_name } })).data.token) };
@@ -119,6 +120,7 @@ test('changing a password signs out every other device', async () => {
   assert.equal(member.mustChangePassword, true);
   const signIn = (password) => app.request('POST', '/api/auth/login', { body: { email: 'pat.lee@aldermoor.example', password } });
   const [here, there] = [app.client((await signIn(temporaryPassword)).data.token), app.client((await signIn(temporaryPassword)).data.token)];
+  ctx.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', member.id);
   const socket = await app.socket(there.token); await socket.waitFor((e) => e.type === 'ready');
   assert.equal((await here.post('/me/password', { currentPassword: 'wrong', newPassword: 'a-much-better-one' })).data.error.code, 'wrong_password');
   assert.equal((await here.post('/me/password', { currentPassword: temporaryPassword, newPassword: 'short' })).status, 422);

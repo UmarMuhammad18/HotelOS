@@ -17,7 +17,7 @@ function createServer(config, overrides) {
   const stopJobs = startJobs(ctx);
   async function close() {
     stopJobs();
-    ctx.demo?.stop();
+    ctx.demo?.close();
     ctx.hub.close();
     ctx.limiter.close();
     await new Promise((done) => { server.close(done); server.closeIdleConnections(); setTimeout(() => server.closeAllConnections(), 5000).unref(); });

@@ -27,7 +27,9 @@ const guestTask = (r) => ({
 });
 const taskEvent = (r) => ({ id: r.id, taskId: r.task_id, kind: r.kind, text: r.text, actor: r.actor, createdAt: r.created_at });
 
-const STAY_SQL = `SELECT s.*, r.number AS room_number, (SELECT COALESCE(SUM(amount_minor), 0) FROM folio_lines WHERE stay_id = s.id) AS balance
+/** While an early check-out is under way, nights that will not be slept are not on the bill. Matches folio() in stays.js. */
+const STAY_SQL = `SELECT s.*, r.number AS room_number, (SELECT COALESCE(SUM(amount_minor), 0) FROM folio_lines WHERE stay_id = s.id
+    AND NOT (category = 'room' AND s.leaving_on IS NOT NULL AND s.leaving_until > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND date >= s.leaving_on)) AS balance
   FROM stays s LEFT JOIN rooms r ON r.id = s.room_id`;
 const nightsOf = (a, b) => Math.max(1, Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000));
 const stay = (r) => ({

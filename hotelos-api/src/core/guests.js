@@ -1,6 +1,7 @@
 'use strict';
 const P = require('./present');
 const E = require('../lib/errors');
+const { aside } = require('../ai/handoverWriter');
 const { iso, addDays } = require('../lib/time');
 const { ACTIVE } = require('../lib/enums');
 
@@ -102,25 +103,42 @@ module.exports = (ctx) => {
       if (db.get("SELECT 1 FROM stays WHERE guest_id = ? AND status IN ('in_house','booked')", id)) throw E.conflict('stay_active', 'This guest has a current or upcoming stay. Check them out or cancel the booking first.');
       const full = `${g.first_name} ${g.last_name}`;
       const stayIds = db.all('SELECT id FROM stays WHERE guest_id = ?', id).map((s) => s.id);
-      db.run("UPDATE guests SET first_name = 'Former', last_name = 'guest', email = NULL, phone = NULL, notes = '', accessibility = NULL, preferences = '{}', vip = 0, anonymised_at = ? WHERE id = ?", iso(), id);
+      const taskIds = db.all('SELECT id FROM tasks WHERE guest_id = ?', id).map((t) => t.id);
+      // Whole names only: "Jo Lind" must not change "Jo Lindqvist".
+      const whole = (name) => new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'gu');
+      const named = whole(full);
+      db.run("UPDATE guests SET first_name = 'Former', last_name = 'guest', email = NULL, phone = NULL, notes = '', accessibility = NULL, preferences = '{}', loyalty_tier = 'none', vip = 0, anonymised_at = ? WHERE id = ?", iso(), id);
+      // Alerts quote messages, requests and reviews, so those about this guest go completely.
+      const links = [`/app/guests/${id}`, ...taskIds.map((t) => `/app/tasks?task=${t}`), ...stayIds.map((s) => `/app/inbox/${s}`)];
+      for (const link of links) db.run('DELETE FROM notifications WHERE property_id = ? AND link = ?', property.id, link);
+      db.run("DELETE FROM notifications WHERE property_id = ? AND link = '/app/reviews' AND instr(body, ?) = 1", property.id, `${full}: `);
       for (const s of stayIds) {
         db.run('DELETE FROM messages WHERE stay_id = ?', s);
         db.run('DELETE FROM push_tokens WHERE stay_id = ?', s);
-        db.run("UPDATE reviews SET guest_name = 'Former guest' WHERE stay_id = ?", s);
+        const r = db.get('SELECT id, comment, response FROM reviews WHERE stay_id = ?', s);
+        const scrub = (text) => text && [named, whole(g.first_name), whole(g.last_name)].reduce((t, re) => t.replace(re, 'guest'), text);
+        if (r) db.run("UPDATE reviews SET guest_name = 'Former guest', comment = ?, response = ? WHERE id = ?", scrub(r.comment), scrub(r.response), r.id);
       }
       db.run("DELETE FROM task_events WHERE kind = 'note' AND task_id IN (SELECT id FROM tasks WHERE guest_id = ?)", id);
       db.run("UPDATE tasks SET description = '', guest_text = CASE WHEN guest_text IS NULL THEN NULL ELSE '' END WHERE guest_id = ?", id);
       db.run('DELETE FROM suggestions WHERE guest_id = ?', id);
-      const swap = (table, column, where, arg) => {
-        db.run(`UPDATE ${table} SET ${column} = replace(${column}, ?, 'a former guest') WHERE ${where} AND ${column} LIKE '%' || ? || '%'`, full, arg, full);
+      db.run('DELETE FROM inbound_events WHERE property_id = ? AND instr(response, ?) > 0', property.id, id);
+      // Handovers list who was arriving, with their access needs.
+      for (const h of db.all('SELECT id, narrative, snapshot FROM handovers WHERE property_id = ? AND instr(snapshot, ?) > 0', property.id, full)) {
+        const snapshot = JSON.parse(h.snapshot);
+        let { narrative } = h;
+        for (const a of snapshot.arrivals.filter((x) => x.guestName === full && x.note)) { narrative = narrative.replaceAll(aside(a), ''); a.note = null; }
+        db.run('UPDATE handovers SET narrative = ?, snapshot = ? WHERE id = ?', narrative, JSON.stringify(snapshot), h.id);
+      }
+      const swap = (table, columns, where, arg) => {
+        for (const c of columns) for (const r of db.all(`SELECT id, ${c} AS text FROM ${table} WHERE ${where} AND instr(${c}, ?) > 0`, arg, full)) db.run(`UPDATE ${table} SET ${c} = ? WHERE id = ?`, r.text.replace(named, 'a former guest'), r.id);
       };
-      swap('task_events', 'text', 'task_id IN (SELECT id FROM tasks WHERE property_id = ?)', property.id);
-      swap('task_events', 'actor', 'task_id IN (SELECT id FROM tasks WHERE property_id = ?)', property.id);
-      swap('tasks', 'title', 'property_id = ?', property.id);
-      swap('tasks', 'description', 'property_id = ?', property.id);
-      for (const c of ['title', 'body']) swap('notifications', c, 'property_id = ?', property.id);
-      for (const c of ['actor', 'text']) swap('activity', c, 'property_id = ?', property.id);
-      for (const c of ['narrative', 'note', 'snapshot']) swap('handovers', c, 'property_id = ?', property.id);
+      swap('task_events', ['text', 'actor'], 'task_id IN (SELECT id FROM tasks WHERE property_id = ?)', property.id);
+      swap('tasks', ['title', 'description'], 'property_id = ?', property.id);
+      swap('notifications', ['title', 'body'], 'property_id = ?', property.id);
+      swap('activity', ['actor', 'text'], 'property_id = ?', property.id);
+      swap('handovers', ['narrative', 'note', 'snapshot'], 'property_id = ?', property.id);
+      swap('audit', ['target', 'detail'], 'property_id = ?', property.id);
       ctx.log.audit(actor, 'guest.anonymised', `Guest ${id}`, null, property.id);
       db.afterCommit(() => { stayIds.forEach((s) => ctx.hub.closeStay(s)); ctx.advisor.forget(id).catch(() => {}); });
     });

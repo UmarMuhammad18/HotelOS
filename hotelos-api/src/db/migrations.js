@@ -154,4 +154,9 @@ module.exports = [
   CREATE TABLE leads (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, company TEXT NOT NULL, rooms INTEGER, message TEXT, created_at TEXT NOT NULL);
   `,
+  /* 2 */ `
+  -- Set when someone starts an early check-out: the bill leaves out the nights from leaving_on, until midnight at the hotel.
+  ALTER TABLE stays ADD COLUMN leaving_on TEXT;
+  ALTER TABLE stays ADD COLUMN leaving_until TEXT;
+  `,
 ];

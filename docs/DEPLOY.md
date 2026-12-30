@@ -10,6 +10,8 @@ One container serves the website, web app, guest portal and API from one address
 
 Any host that runs a container with a persistent folder at `/data` works the same way. Run one instance: the database is a single file and live connections are held in memory.
 
+For pitches, run a second, private demo and share its address only with the people you are meeting. Anyone using the public demo can change or reset its data while you present.
+
 ## A real hotel
 
 1. Deploy again with `DEMO_MODE=false`, a fresh disk and its own `JWT_SECRET`.
@@ -27,8 +29,10 @@ Any host that runs a container with a persistent folder at `/data` works the sam
 - [ ] Complete the legal details on the privacy page and agree data processing terms with the hotel
 - [ ] Set `contactEmail` in `hotelos-web/src/lib/brand.ts` and the full `/og.png` address in `index.html`
 - [ ] HTTPS on your own domain, `TRUST_PROXY=1`, `PUBLIC_WEB_URL` set
+- [ ] Booking references that cannot be guessed. Guests sign in with a reference and last name, so avoid simple running numbers
+- [ ] Staff and guests on separate internet addresses where possible: 40 failed sign-ins from one address pause new sign-ins there for 15 minutes
 - [ ] Daily off-site backups, with a restore tested
 - [ ] An independent security test
-- [ ] Stripe in test mode first, with a real webhook, then live keys
+- [ ] Stripe in test mode first, with a real webhook and the events listed in the [API README](../hotelos-api/README.md), then live keys
 - [ ] The mobile app tried on real iPhones and Android phones ([steps](../hotelos-mobile/README.md))
 - [ ] A named person at the hotel who knows what staff do if HotelOS is unavailable

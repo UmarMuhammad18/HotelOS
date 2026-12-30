@@ -23,6 +23,7 @@ module.exports = (ctx) => {
     if (message?.type !== 'auth' || typeof message.token !== 'string') return ws.close(4401, 'Send an auth frame first');
     let principal;
     try { principal = ctx.people.authenticate(message.token); } catch { return ws.close(4401, 'Sign in again'); }
+    if (principal.user?.must_change_password) return ws.close(4403, 'Choose a new password first');
     let propertyId;
     if (principal.kind === 'guest') propertyId = principal.property.id;
     else {

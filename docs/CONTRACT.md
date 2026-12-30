@@ -28,7 +28,7 @@ TypeScript shapes live in `hotelos-web/src/lib/types.ts` (mirrored in `hotelos-m
 - `GET /api/health` -> `{status:"ok", version, uptimeSeconds}`
 - `GET /api/config` -> `{demoMode, paymentsEnabled, aiProvider:"rules"|"advisor"}`
 - `POST /api/auth/login` `{email,password}` -> `{token, user: User, properties: Property[]}`
-- `POST /api/auth/guest` `{bookingRef,lastName}` (case-insensitive) -> `{token, user: User, stay: Stay}`
+- `POST /api/auth/guest` `{bookingRef,lastName}` (case-insensitive) -> `{token, user: User, stay: Stay}` (409 `booking_not_unique` when two hotels hold an open stay with the same reference and surname)
 - `POST /api/leads` `{name,email,company,rooms?,message?}` -> 201 `{id}`
 
 Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo` `{as:"admin"|"manager"|"staff"|"guest"}` which returns the same shape as a normal login, 404 when demo mode is off):
@@ -37,7 +37,7 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 ## Session
 
 - `GET /api/me` -> `{user, properties, stay?}`
-- `POST /api/me/password` `{currentPassword,newPassword}` (10+ characters) -> 204. While `mustChangePassword` is true every other staff endpoint answers 403 `password_change_required`
+- `POST /api/me/password` `{currentPassword,newPassword}` (10+ characters) -> 204. While `mustChangePassword` is true every other staff endpoint answers 403 `password_change_required`, and `/ws` closes with 4403
 - `POST /api/me/push-token` `{token, platform}` -> 204 ; `DELETE /api/me/push-token` `{token}` -> 204
 
 ## Operations (staff, manager, admin)
@@ -55,7 +55,7 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 - `GET /api/guests/:id` -> `GuestDetail`
 - `PATCH /api/guests/:id` `{vip?, preferences?, notes?, accessibility?}` -> `GuestDetail`
 - `POST /api/stays/:id/check-in` `{roomId}` -> `Stay` ; `POST /api/stays/:id/check-out` -> `Stay` (room becomes vacant + dirty, a turnover task is created; 409 `balance_due` if folio is unpaid unless `{force:true}`)
-- `GET /api/stays/:id/folio` -> `Folio` ; `POST /api/stays/:id/payments` `{amountMinor, method:"card"|"cash"|"transfer", reference?}` -> 201 `Folio` (front desk staff, managers, admins; records a payment taken at the desk, never more than the balance; audited)
+- `GET /api/stays/:id/folio` -> `Folio` ; `POST /api/stays/:id/payments` `{amountMinor, method:"card"|"cash"|"transfer", reference?}` -> 201 `Folio` (front desk staff, managers, admins; records a payment taken at the desk, never more than the balance: 409 `more_than_due` or `nothing_to_pay`; `reference` is printed on the bill; audited). A 409 `balance_due` for an early departure shortens the bill as described under Guest portal
 - `GET /api/inbox` -> `Thread[]` ; `GET /api/inbox/:stayId` -> `{thread: Thread, messages: Message[]}` (marks read)
 - `POST /api/inbox/:stayId` `{text}` -> 201 `Message`
 - `GET /api/suggestions?status=pending` -> `Suggestion[]` ; `POST /api/suggestions/:id/accept` -> `{suggestion, task}` ; `POST /api/suggestions/:id/dismiss` -> `{suggestion}`
@@ -90,10 +90,10 @@ Demo logins (seeded only when `DEMO_MODE=true`; also exposed by `/api/auth/demo`
 - `GET /api/guest/stay` -> `GuestHome`
 - `GET /api/guest/requests` -> `Task[]` (own; internal notes never exposed) ; `POST /api/guest/requests` `{kind, details?, preferredTime?}` -> 201 `Task` (`kind` is a `RequestKind`)
 - `GET /api/guest/messages` -> `Message[]` ; `POST /api/guest/messages` `{text}` -> 201 `{messages: Message[], task?: Task}` (guest message + any assistant reply)
-- `GET /api/guest/folio` -> `Folio` ; `POST /api/guest/folio/pay` -> `{status:"redirect", url}` | `{status:"pay_at_desk"}`
+- `GET /api/guest/folio` -> `Folio` ; `POST /api/guest/folio/pay` -> `{status:"redirect", url}` | `{status:"pay_at_desk"}` (409 `nothing_to_pay`, or `payment_processing` while a bank is still confirming an earlier payment)
 - `GET /api/guest/offers` -> `Offer[]` ; `POST /api/guest/offers/:id/accept` -> `Offer` (adds folio line and task)
 - `PATCH /api/guest/preferences` `{preferences?, doNotDisturb?, language?}` -> `GuestHome`
-- `POST /api/guest/checkout` -> `{stay, folio}` (409 `balance_due`). Folio, 409 message and Pay always show the same amount; leaving early shows the shortened-stay total once the guest starts check-out
+- `POST /api/guest/checkout` -> `{stay, folio}` (409 `balance_due`). Folio, 409 message and Pay always show the same amount; leaving early shows the shortened-stay total once the guest starts check-out. Trying to check out early leaves the stay in house with its dates unchanged, but the unslept nights (never the first) are left out of `Folio`, `balanceMinor`, the payment page and the desk's limit until midnight at the hotel, or until the booking dates change. No extra fields
 - `POST /api/guest/review` `{rating 1-5, comment}` -> 201 `Review`
 
 ## Live updates

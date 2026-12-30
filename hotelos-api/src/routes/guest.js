@@ -54,9 +54,10 @@ module.exports = (ctx) => {
     });
     return home(req.principal);
   }));
-  r.post('/checkout', ok((req) => {
+  r.post('/checkout', ok(async (req) => {
+    pace(req);
     const { property, stay, actor } = req.principal;
-    const done = ctx.stays.checkOut(property, stay.id, actor);
+    const done = await ctx.payments.checkOut(property, stay.id, actor);
     return { stay: done, folio: ctx.stays.folio(stay.id, property.currency) };
   }));
   r.post('/review', created((req) => {

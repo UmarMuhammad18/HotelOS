@@ -10,7 +10,10 @@ const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const join = (list) => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`);
 const many = (n, one, more = `${one}s`) => `${num(n)} ${n === 1 ? one : more}`;
 const lower = lowerFirst;
-const minutesWords = (m) => (m < 60 ? `${m} minutes` : m < 90 ? 'an hour' : m < 1440 ? `${Math.round(m / 60)} hours` : m < 2880 ? 'a day' : `${Math.round(m / 1440)} days`);
+const minutesWords = (m) => (m < 1 ? 'less than a minute' : m === 1 ? '1 minute' : m < 60 ? `${m} minutes` : m < 90 ? 'an hour' : m < 1440 ? `${Math.round(m / 60)} hours` : m < 2880 ? 'a day' : `${Math.round(m / 1440)} days`);
+
+/** The note in brackets after an arriving guest's name. Erasing a guest removes exactly this text. */
+const aside = (a) => (a.note ? ` (${lower(a.note.split('. ').slice(0, 2).join('. ').replace(/\.$/, ''))})` : '');
 
 function describe(task, now) {
   const where = task.roomNumber ? `room ${task.roomNumber}` : task.guestName ?? 'a public area';
@@ -35,7 +38,7 @@ function writeHandover(d) {
   let opening = `Handing over from the ${d.shift} shift to the ${NEXT[d.shift]} team. `;
   opening += d.occupied === 0 ? 'The house is empty right now. ' : `We have ${d.occupied} of ${d.total} rooms occupied`;
   if (d.occupied) opening += open.length ? ` and ${many(open.length, 'task')} still open${overdue.length ? `, ${num(overdue.length)} of them past ${overdue.length === 1 ? 'its' : 'their'} time` : ', all within time'}.` : ' and nothing left open.';
-  if (d.doneThisShift) opening += ` The team closed ${many(d.doneThisShift, 'task')} this shift${d.medianMinutes !== null ? `, with a typical request taking ${d.medianMinutes} minutes` : ''}.`;
+  if (d.doneThisShift) opening += ` The team closed ${many(d.doneThisShift, 'task')} this shift${d.medianMinutes !== null ? `, with a typical request taking ${minutesWords(d.medianMinutes)}` : ''}.`;
   paragraphs.push(opening.trim());
 
   if (emergencies.length) paragraphs.push(`Please start here. ${cap(many(emergencies.length, 'emergency is', 'emergencies are'))} still open: ${emergencies.map((t) => describe(t, now)).join('. Also ')}.`);
@@ -63,7 +66,6 @@ function writeHandover(d) {
     const unassigned = arrivals.filter((a) => !a.roomNumber).length;
     let text = when === 'today' ? `${cap(many(arrivals.length, 'guest is', 'guests are'))} still to arrive today. ` : `${cap(many(arrivals.length, 'guest arrives', 'guests arrive'))} tomorrow, ${d.tomorrowName}. `;
     const name = (a) => `${a.guestName}${a.roomNumber ? ` in ${a.roomNumber}` : ''}`;
-    const aside = (a) => (a.note ? ` (${lower(a.note.split('. ').slice(0, 2).join('. ').replace(/\.$/, ''))})` : '');
     if (vips.length) text += `${join(vips.slice(0, 4).map((a) => name(a) + aside(a)))} ${vips.length === 1 ? 'is a VIP' : 'are VIPs'}. `;
     if (noted.length) text += `${noted.length === 1 ? 'One other has a note' : 'Some others have notes'} on file: ${join(noted.map((a) => name(a) + aside(a)))}. `.replace('One other has', vips.length ? 'One other has' : 'One has').replace('Some others have', vips.length ? 'Some others have' : 'Some have');
     if (unassigned) text += `${cap(many(unassigned, 'booking'))} still ${unassigned === 1 ? 'needs' : 'need'} a room.`;
@@ -77,4 +79,4 @@ function writeHandover(d) {
   paragraphs.push(last);
   return paragraphs.join('\n\n');
 }
-module.exports = { writeHandover };
+module.exports = { writeHandover, aside };

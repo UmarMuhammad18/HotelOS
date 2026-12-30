@@ -31,7 +31,9 @@ module.exports = (ctx) => {
     db.insert('folio_lines', { id: newId('fol'), stay_id: stay.id, property_id: stay.property_id, date, description, category, amount_minor: amountMinor, external_id: externalId, created_at: iso() });
   }
   function folio(stayId, currency) {
+    const { leaving_on: leavingOn, leaving_until: until } = db.get('SELECT leaving_on, leaving_until FROM stays WHERE id = ?', stayId);
     const lines = db.all("SELECT * FROM folio_lines WHERE stay_id = ? ORDER BY date, category = 'payment', rowid", stayId)
+      .filter((l) => !(l.category === 'room' && leavingOn && until > iso() && l.date >= leavingOn))
       .map((l) => ({ id: l.id, date: l.date, description: l.description, category: l.category, amountMinor: l.amount_minor }));
     const total = lines.filter((l) => l.category !== 'payment').reduce((n, l) => n + l.amountMinor, 0);
     const paid = -lines.filter((l) => l.category === 'payment').reduce((n, l) => n + l.amountMinor, 0);
@@ -65,21 +67,24 @@ module.exports = (ctx) => {
     });
   }
 
+  /**
+   * Leaving early takes off the nights that will not be slept, but the first night always stands. If the bill is unpaid, the stay is
+   * left as it is and only marked, so the folio, this message, the payment page and the desk all ask for the shorter bill until midnight.
+   */
   function checkOut(property, stayId, actor, { force = false } = {}) {
-    return db.tx(() => {
+    const result = db.tx(() => {
       const stay = find(property, stayId);
       if (stay.status !== 'in_house') throw E.conflict('not_in_house', stay.status === 'departed' ? 'This guest has already checked out.' : 'This guest has not checked in yet.');
       const today = localDate(new Date(), property.timezone);
-      let checkOutDate = stay.check_out;
-      if (today < stay.check_out) {
-        // Leaving early: nights that will not be slept are taken off, but the first night always stands.
-        checkOutDate = today > stay.check_in ? today : addDays(stay.check_in, 1);
-        db.run("DELETE FROM folio_lines WHERE stay_id = ? AND category = 'room' AND date >= ?", stayId, checkOutDate);
-      }
+      const earliest = today > stay.check_in ? today : addDays(stay.check_in, 1);
+      const early = earliest < stay.check_out;
+      const checkOutDate = early ? earliest : stay.check_out;
+      db.run('UPDATE stays SET leaving_on = ?, leaving_until = ? WHERE id = ?', early ? checkOutDate : null, early ? iso(zoned(addDays(today, 1), '00:00', property.timezone)) : null, stayId);
       const { balanceMinor } = folio(stayId, property.currency);
-      if (balanceMinor > 0 && !force) throw E.conflict('balance_due', `${money(balanceMinor, property.currency)} is still to pay on this bill.`);
+      if (balanceMinor > 0 && !force) return { due: balanceMinor };
+      if (early) db.run("DELETE FROM folio_lines WHERE stay_id = ? AND category = 'room' AND date >= ?", stayId, checkOutDate);
       const now = iso();
-      db.run("UPDATE stays SET status = 'departed', check_out = ?, checked_out_at = ? WHERE id = ?", checkOutDate, now, stayId);
+      db.run("UPDATE stays SET status = 'departed', check_out = ?, checked_out_at = ?, leaving_on = NULL, leaving_until = NULL WHERE id = ?", checkOutDate, now, stayId);
       if (checkOutDate !== stay.check_out) ctx.log.activity(property.id, actor, 'Stay shortened: leaving early', stay.room_number);
       db.run("UPDATE suggestions SET status = 'dismissed', decided_at = ? WHERE stay_id = ? AND status = 'pending'", now, stayId);
       ctx.log.activity(property.id, actor, actor.kind === 'guest' ? 'Checked out from their phone' : `Checked out ${guestName(stay.guest_id)}`, stay.room_number);
@@ -89,8 +94,10 @@ module.exports = (ctx) => {
         turnover(property, stay, today, actor);
         ctx.rooms.announce(stay.room_id);
       }
-      return P.stay(row(stayId));
+      return { stay: P.stay(row(stayId)) };
     });
+    if (result.due) throw E.conflict('balance_due', `${money(result.due, property.currency)} is still to pay on this bill.`);
+    return result.stay;
   }
 
   function turnover(property, stay, today, actor) {
@@ -114,8 +121,8 @@ module.exports = (ctx) => {
         list.push({ kind: 'upgrade', title: next === 'suite' ? 'Move up to a suite' : 'Move up to a deluxe room', description: 'More space for the rest of your stay. We move your bags for you, and the price below is the total for your remaining nights.', price_minor: Math.round((step * 0.6 * Math.max(1, P.nightsOf(today, stay.check_out))) / 500) * 500 });
       }
     }
-    const [h] = property.checkOutTime.split(':').map(Number);
-    list.push({ kind: 'late_checkout', title: `Keep your room until ${String(h + 3).padStart(2, '0')}:00`, description: `Checkout is normally ${property.checkOutTime}. Stay three hours longer on your last day.`, price_minor: 3500 });
+    const [h, m] = property.checkOutTime.split(':');
+    if (Number(h) + 3 < 24) list.push({ kind: 'late_checkout', title: `Keep your room until ${String(Number(h) + 3).padStart(2, '0')}:${m}`, description: `Checkout is normally ${property.checkOutTime}. Stay three hours longer on your last day.`, price_minor: 3500 });
     list.push({ kind: 'dining', title: 'Dinner for two', description: 'Three courses in the restaurant on an evening of your choice. We message you to agree a time.', price_minor: 7800 });
     if (ctx.people.usersAt(property.id).some((u) => u.department === 'spa')) {
       list.push({ kind: 'spa', title: 'An hour in the spa', description: 'A 60-minute massage. The spa messages you to agree a time.', price_minor: 8500 });
@@ -189,7 +196,7 @@ module.exports = (ctx) => {
 
       const fields = {
         room_id: roomId, room_type: room?.type ?? input.roomType ?? existing?.room_type ?? 'standard', status, check_in: checkInDate, check_out: checkOutDate,
-        adults: input.adults ?? existing?.adults ?? 1, rate_minor: input.rateMinor ?? existing?.rate_minor ?? null, source: input.source ?? existing?.source ?? 'import',
+        leaving_on: null, leaving_until: null, adults: input.adults ?? existing?.adults ?? 1, rate_minor: input.rateMinor ?? existing?.rate_minor ?? null, source: input.source ?? existing?.source ?? 'import',
       };
       const id = existing?.id ?? newId('sty');
       if (status === 'in_house' && existing?.status !== 'in_house') fields.checked_in_at = now;

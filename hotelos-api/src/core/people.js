@@ -39,8 +39,8 @@ module.exports = (ctx) => {
   const presentMember = (u) => ({ ...present(u), active: !!u.active, lastSeenAt: u.last_seen_at });
   const presentGuest = (g) => ({ id: g.id, name: `${g.first_name} ${g.last_name}`, email: g.email, role: 'guest', department: null, propertyIds: [g.property_id], mustChangePassword: false });
 
-  /** Demo accounts have public passwords, so they only work while demo mode is on. */
-  const usable = (u) => !!u && !!u.active && (!u.demo_login || config.demoMode);
+  /** Demo accounts have public passwords and anyone can add people there, so none of them work once demo mode is off. */
+  const usable = (u) => !!u && !!u.active && (config.demoMode || (!u.demo_login && !db.get('SELECT demo FROM organisations WHERE id = ?', u.org_id).demo));
 
   function issueStaffToken(user) {
     return jwt.sign({ kind: 'staff', tv: user.token_version, sid: crypto.randomBytes(9).toString('base64url') }, config.jwtSecret, {
@@ -52,7 +52,7 @@ module.exports = (ctx) => {
   function issueGuestToken(stayRow, property) {
     const seconds = Math.floor((guestAccessEnds(stayRow, property) - Date.now()) / 1000);
     if (seconds <= 0) throw E.unauthorised('This stay has ended, so its guest page is closed. Contact the hotel if you need a copy of your bill.', 'stay_ended');
-    return jwt.sign({ kind: 'guest' }, config.jwtSecret, { subject: stayRow.id, expiresIn: Math.min(seconds, 60 * 86_400), algorithm: 'HS256' });
+    return jwt.sign({ kind: 'guest', sid: crypto.randomBytes(9).toString('base64url') }, config.jwtSecret, { subject: stayRow.id, expiresIn: Math.min(seconds, 60 * 86_400), algorithm: 'HS256' });
   }
 
   /** Turns a token into a live principal, re-checking the account on every request. */
@@ -67,7 +67,7 @@ module.exports = (ctx) => {
         user.last_seen_at = iso();
         db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', user.last_seen_at, user.id);
       }
-      return { kind: 'staff', role: user.role, user, sid: claims.sid, key: `u:${user.id}`, actor: { kind: 'staff', id: user.id, name: user.name, orgId: user.org_id } };
+      return { kind: 'staff', role: user.role, user, sid: claims.sid, key: user.demo_login ? `u:${user.id}:${claims.sid}` : `u:${user.id}`, actor: { kind: 'staff', id: user.id, name: user.name, orgId: user.org_id } };
     }
     if (claims.kind === 'guest') {
       const stay = db.get(`${P.STAY_SQL} WHERE s.id = ?`, claims.sub);
@@ -75,11 +75,12 @@ module.exports = (ctx) => {
       const guest = db.get('SELECT * FROM guests WHERE id = ?', stay.guest_id);
       const property = getProperty(stay.property_id);
       if (guest.anonymised_at || Date.now() > guestAccessEnds(stay, property) || !demoOk(property.id)) throw expired();
-      return { kind: 'guest', role: 'guest', stay, guest, property, key: `g:${stay.id}`, actor: { kind: 'guest', id: guest.id, name: `${guest.first_name} ${guest.last_name}`, stayId: stay.id } };
+      return { kind: 'guest', role: 'guest', stay, guest, property, key: config.demoMode && isDemo(property.id) ? `g:${stay.id}:${claims.sid}` : `g:${stay.id}`, actor: { kind: 'guest', id: guest.id, name: `${guest.first_name} ${guest.last_name}`, stayId: stay.id } };
     }
     throw expired();
   }
-  const demoOk = (propertyId) => config.demoMode || !db.get('SELECT o.demo FROM properties p JOIN organisations o ON o.id = p.org_id WHERE p.id = ?', propertyId).demo;
+  const isDemo = (propertyId) => !!db.get('SELECT o.demo FROM properties p JOIN organisations o ON o.id = p.org_id WHERE p.id = ?', propertyId).demo;
+  const demoOk = (propertyId) => config.demoMode || !isDemo(propertyId);
 
   async function login(email, password) {
     const user = db.get('SELECT * FROM users WHERE email = ?', email);
@@ -92,7 +93,11 @@ module.exports = (ctx) => {
   function findStay(bookingRef, lastName) {
     const rows = db.all(`${P.STAY_SQL} JOIN guests g ON g.id = s.guest_id WHERE s.booking_ref = ? AND s.status != 'cancelled' AND g.anonymised_at IS NULL
       ORDER BY CASE s.status WHEN 'in_house' THEN 0 WHEN 'booked' THEN 1 ELSE 2 END, s.check_in DESC`, bookingRef);
-    return rows.find((s) => plain(db.get('SELECT last_name FROM guests WHERE id = ?', s.guest_id).last_name) === plain(lastName) && demoOk(s.property_id)) ?? null;
+    const found = rows.filter((s) => plain(db.get('SELECT last_name FROM guests WHERE id = ?', s.guest_id).last_name) === plain(lastName) && demoOk(s.property_id));
+    // Hotels number their bookings separately, so two may share a reference. Never guess which guest this is.
+    const open = found.filter((s) => guestAccessEnds(s, getProperty(s.property_id)) > Date.now());
+    if (open.length > 1) throw E.conflict('booking_not_unique', 'More than one hotel uses this booking reference, so we cannot tell which stay is yours. Ask the front desk for help.');
+    return open[0] ?? found[0] ?? null;
   }
   function guestSession(stayRow) {
     const property = getProperty(stayRow.property_id);
@@ -108,7 +113,9 @@ module.exports = (ctx) => {
     if (currentPassword === newPassword) throw E.invalid('Choose a password you have not just been using.', 'same_password');
     const password_hash = await hash(newPassword);
     // Every other device is signed out. The one that made the change keeps working.
-    db.run('UPDATE users SET password_hash = ?, must_change_password = 0, token_version = token_version + 1, kept_session = ? WHERE id = ?', password_hash, principal.sid, user.id);
+    // If an admin reset or turned off the account in the meantime, theirs stands.
+    const { changes } = db.run('UPDATE users SET password_hash = ?, must_change_password = 0, token_version = token_version + 1, kept_session = ? WHERE id = ? AND active = 1 AND password_hash = ?', password_hash, principal.sid, user.id, user.password_hash);
+    if (!changes) throw expired();
     ctx.hub.closeUser(user.id, principal.sid);
     ctx.log.audit(principal.actor, 'password.changed', user.email);
   }
@@ -204,6 +211,7 @@ module.exports = (ctx) => {
 
   async function setPassword(userId, password, mustChange) {
     db.run('UPDATE users SET password_hash = ?, must_change_password = ?, token_version = token_version + 1, kept_session = NULL WHERE id = ?', await hash(password), mustChange ? 1 : 0, userId);
+    db.run('DELETE FROM push_tokens WHERE user_id = ?', userId); // a lost phone must stop showing guest names
     ctx.hub.closeUser(userId);
   }
 

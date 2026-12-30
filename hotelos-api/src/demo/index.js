@@ -27,7 +27,9 @@ module.exports = (ctx) => {
     reset, tick: simulation.tick,
     running: () => timer !== null,
     start() { if (!timer) next(); },
-    stop() { clearTimeout(timer); timer = null; clearInterval(daily); },
+    stop() { clearTimeout(timer); timer = null; },
+    refreshing: () => daily !== null,
+    close() { api.stop(); clearInterval(daily); daily = null; },
     /** Dates in the demo are relative to the day it was made, so it is made again each morning. */
     prepare() {
       if (!db.get('SELECT 1 FROM organisations WHERE id = ?', ORG) || seededOn() !== today()) reset();

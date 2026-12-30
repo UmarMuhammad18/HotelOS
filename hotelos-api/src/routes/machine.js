@@ -4,6 +4,7 @@ const { Router } = require('express');
 const E = require('../lib/errors');
 const { ok, created } = require('../lib/http');
 const { read, str, oneOf, bool, int, date, email } = require('../lib/validate');
+const { network } = require('../lib/rateLimit');
 const { sha256 } = require('../lib/ids');
 const { HOUSEKEEPING, ROOM_TYPES, LANGUAGES } = require('../lib/enums');
 
@@ -11,9 +12,8 @@ module.exports = (ctx) => {
   const r = Router();
   r.use((req, res, next) => {
     try {
-      ctx.limiter.check(`badkey:${req.ip}`, 30, 60_000);
       const secret = req.get('x-api-key');
-      try { if (!secret) throw E.unauthorised('Send your API key in the X-Api-Key header.', 'invalid_key'); req.machine = ctx.integrations.authenticateKey(secret); } catch (err) { ctx.limiter.fail(`badkey:${req.ip}`, 60_000); throw err; }
+      try { if (!secret) throw E.unauthorised('Send your API key in the X-Api-Key header.', 'invalid_key'); req.machine = ctx.integrations.authenticateKey(secret); } catch (err) { ctx.limiter.take(`badkey:${network(req.ip)}`, 30, 60_000); throw err; }
       ctx.limiter.take(req.machine.key, 1200, 60_000);
       next();
     } catch (err) { next(err); }
@@ -47,7 +47,7 @@ module.exports = (ctx) => {
     const digest = sha256(JSON.stringify([b.roomNumber ?? '', b.text, b.source]));
     const run = () => ({ task: ctx.router.inbound(property, b, actor) });
     const previous = given ? null : ctx.db.get('SELECT 1 FROM inbound_events WHERE property_id = ? AND key = ?', property.id, `auto:${slot - 1}:${digest}`);
-    const { repeated, body } = ctx.integrations.once(property, given ? `key:${given}` : `auto:${previous ? slot - 1 : slot}:${digest}`, run);
+    const { repeated, body } = ctx.integrations.once(property, given ? `key:${req.machine.key}:${given}` : `auto:${previous ? slot - 1 : slot}:${digest}`, run);
     if (repeated || !body.task) res.status(200).json(body);
     return body;
   }));

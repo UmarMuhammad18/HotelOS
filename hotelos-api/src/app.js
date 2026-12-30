@@ -3,7 +3,7 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const E = require('./lib/errors');
-const { createLimiter } = require('./lib/rateLimit');
+const { createLimiter, network } = require('./lib/rateLimit');
 const { webApp, contentSecurityPolicy } = require('./web');
 
 const MINUTE = 60_000;
@@ -36,23 +36,25 @@ function createApp(ctx) {
     try {
       const header = req.get('authorization') ?? '';
       if (header.startsWith('Bearer ')) {
-        if (req.path.startsWith('/auth/') || req.path === '/health' || req.path === '/config' || req.path === '/leads') limiter.take(`ip:${req.ip}`, 300, MINUTE);
+        if (req.path.startsWith('/auth/') || req.path === '/health' || req.path === '/config' || req.path === '/leads') limiter.take(`ip:${network(req.ip)}`, 300, MINUTE);
         else {
-          limiter.check(`badtoken:${req.ip}`, 120, MINUTE);
-          try { req.principal = ctx.people.authenticate(header.slice(7).trim()); } catch (err) { limiter.fail(`badtoken:${req.ip}`, MINUTE); throw err; }
+          // Only bad tokens count, so a guest on the hotel wifi cannot shut out staff behind the same address.
+          try { req.principal = ctx.people.authenticate(header.slice(7).trim()); } catch (err) { limiter.take(`badtoken:${network(req.ip)}`, 120, MINUTE); throw err; }
           limiter.take(req.principal.key, 900, MINUTE);
         }
-      } else limiter.take(`ip:${req.ip}`, 300, MINUTE);
+      } else limiter.take(`ip:${network(req.ip)}`, 300, MINUTE);
       next();
     } catch (err) { next(err); }
   });
   const smallJson = express.json({ limit: '100kb' });
   const importJson = express.json({ limit: '2mb' });
-  api.use((req, res, next) => (req.path === '/integrations/import' ? importJson : smallJson)(req, res, next));
+  api.use((req, res, next) => (req.path === '/integrations/import' && req.principal ? importJson : smallJson)(req, res, next));
 
   api.use(require('./routes/public')(ctx));
   api.use('/v1', require('./routes/machine')(ctx));
   api.use((req, res, next) => next(req.principal ? undefined : E.unauthorised('Sign in to continue.')));
+  api.use((req, res, next) => next(req.principal.user?.must_change_password && req.path !== '/me' && req.path !== '/me/password'
+    ? E.forbidden('Choose your own password first. The one you were given is temporary.', 'password_change_required') : undefined));
   api.use(require('./routes/session')(ctx));
   api.use('/guest', require('./routes/guest')(ctx));
   api.use(require('./routes/staff')(ctx));

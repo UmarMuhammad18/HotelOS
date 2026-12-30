@@ -5,7 +5,7 @@ const { ok, created, empty, allow, param, choice, number } = require('../lib/htt
 const V = require('../lib/validate');
 const { DEPARTMENTS, PRIORITIES, STATUSES, HOUSEKEEPING } = require('../lib/enums');
 
-const { read, str, oneOf, bool, dateTime, idList, stringMap } = V;
+const { read, str, oneOf, bool, int, dateTime, idList, stringMap } = V;
 
 module.exports = (ctx) => {
   const { db } = ctx;
@@ -63,7 +63,14 @@ module.exports = (ctx) => {
   r.delete('/guests/:id/personal-data', admin, empty((req) => ctx.guests.anonymise(req.property, req.params.id, req.actor)));
 
   r.post('/stays/:id/check-in', ok((req) => ctx.stays.checkIn(req.property, req.params.id, read(req.body, { roomId: str('a room', { max: 64 }) }, ['roomId']).roomId, req.actor)));
-  r.post('/stays/:id/check-out', ok((req) => ctx.stays.checkOut(req.property, req.params.id, req.actor, { force: read(req.body, { force: bool('force') }).force })));
+  r.post('/stays/:id/check-out', ok((req) => ctx.payments.checkOut(req.property, req.params.id, req.actor, { force: read(req.body, { force: bool('force') }).force })));
+
+  r.get('/stays/:id/folio', ok((req) => { ctx.stays.find(req.property, req.params.id); return ctx.stays.folio(req.params.id, req.property.currency); }));
+  r.post('/stays/:id/payments', created((req) => {
+    const { role: as, department: team } = req.principal.user;
+    if (as === 'staff' && team !== 'front_desk') throw E.forbidden('Only the front desk and managers can record payments.');
+    return ctx.payments.record(req.property, req.params.id, read(req.body, { amountMinor: int('the amount', { min: 1, max: 100_000_000 }), method: oneOf('method', ['card', 'cash', 'transfer']), reference: str('a reference', { max: 60, nullable: true }) }, ['amountMinor', 'method']), req.actor);
+  }));
 
   r.get('/inbox', ok((req) => ctx.inbox.list(req.property)));
   r.get('/inbox/:stayId', ok((req) => ctx.inbox.open(req.property, req.params.stayId)));

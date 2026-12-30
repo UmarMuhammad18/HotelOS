@@ -130,6 +130,7 @@ test('administration', async () => {
   const [departed] = departedGuests(app.ctx);
   assert.equal(ok(await admin.get(`/guests/${departed}/export`)).guest.id, departed);
   ok(await admin.del(`/guests/${departed}/personal-data`), 204);
+  assert.deepEqual(ok(await admin.get('/demo/simulation')), { running: false });
   assert.deepEqual(ok(await admin.post('/demo/simulation', { running: true })), { running: true });
   assert.deepEqual(ok(await admin.post('/demo/simulation', { running: false })), { running: false });
 });
